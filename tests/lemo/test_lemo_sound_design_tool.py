@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -43,6 +44,21 @@ def probe(path):
 
 def streams(path, kind):
     return [s for s in probe(path)["streams"] if s.get("codec_type") == kind]
+
+
+def volumedetect(path, *, start, duration):
+    """Return the mean/max dBFS of one audio window, parsed from volumedetect."""
+    proc = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-ss", str(start), "-t", str(duration),
+         "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
+        check=True, capture_output=True, text=True,
+    )
+    levels = {}
+    for name in ("mean_volume", "max_volume"):
+        match = re.search(rf"{name}:\s*(-?[\d.]+) dB", proc.stderr)
+        assert match, f"volumedetect reported no {name}: {proc.stderr}"
+        levels[name] = float(match.group(1))
+    return levels
 
 
 @pytest.fixture
@@ -187,6 +203,14 @@ def test_selected_cue_mixes_and_muxes_audio(project):
     assert float(probe(final)["format"]["duration"]) <= (
         float(probe(master)["format"]["duration"]) + 0.05
     )
+    # The AAC stream existing is not enough: decode it and require that the cue
+    # window carries signal while the pre-cue window is silent, so a silent mix
+    # or a dropped volume fails. whoosh-short starts at 0.5 s at volume 0.2.
+    pre_cue = volumedetect(final, start=0.0, duration=0.5)
+    cue = volumedetect(final, start=0.5, duration=0.5)
+    assert pre_cue["max_volume"] < -60.0, pre_cue
+    assert cue["mean_volume"] > -45.0, cue
+    assert cue["max_volume"] > -25.0, cue
     assert Path(result.data["mix_path"]).is_file()
 
 
@@ -259,6 +283,10 @@ def test_mix_request_disables_normalization_and_ducking(project, monkeypatch):
     assert captured["target_duration"] == 2.0
     assert captured["tracks"][0]["role"] == "sfx"
     assert captured["tracks"][0]["start_seconds"] == 0.5
+    assert captured["tracks"][0]["path"] == str(
+        project / "renders/visual-master.mp4"
+    )
+    assert captured["tracks"][0]["volume"] == 0.2
 
 
 def test_sound_design_modules_do_not_import_network_or_paid_clients():

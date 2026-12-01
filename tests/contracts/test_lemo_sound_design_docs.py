@@ -27,6 +27,25 @@ def test_compose_director_documents_master_and_sfx():
         assert token in text
 
 
+def test_compose_director_separates_final_path_from_mix_path():
+    text = read("skills/pipelines/lemo/compose-director.md")
+    assert "final_path" in text
+    assert "mix_path" in text
+    # mix_path must be described as the intermediate SFX WAV, never as the
+    # deliverable; the final is renders/final.mp4 and final_path points at it.
+    assert "mix_path` / `final_path` in the result point" not in text
+    assert "intermediate" in text
+    assert "null" in text
+
+
+def test_compose_director_sound_design_cues_are_objects():
+    text = read("skills/pipelines/lemo/compose-director.md")
+    # metadata.sound_design.cues is the tool's _cue_summary shape: cue objects,
+    # not bare catalog-key strings.
+    assert '"cues": ["whoosh-short"]' not in text
+    assert "catalog_key" in text
+
+
 def test_idea_director_no_longer_promises_style_foley():
     text = read("skills/pipelines/lemo/idea-director.md")
     assert "post-render" in text

@@ -127,8 +127,10 @@ Example:
 
 Confirm `status` is `mixed`, `silent_no_match`, or `disabled`. The video is
 copied from the master and audio is muxed in; the final is
-`projects/<id>/renders/final.mp4` (and `mix_path` / `final_path` in the result
-points at it).
+`projects/<id>/renders/final.mp4`, and `final_path` points at it. `mix_path` is
+the intermediate SFX WAV (`projects/<id>/assets/audio/<clip_id>-sfx.wav`), and
+is `null` for a silent copy (`silent_no_match` / `disabled`) — never present the
+WAV as the final.
 
 ### Step 7. Listen
 
@@ -170,7 +172,12 @@ cues, manifest hash, mix path, final probe):
       "output_path": "projects/<id>/renders/visual-master.mp4" },
     "sound_design": { "status": "mixed",
       "cue_plan_path": "projects/<id>/lemo/sound-design.json",
-      "cues": ["whoosh-short"],
+      "cues": [
+        { "catalog_key": "whoosh-short",
+          "path": ".agents/skills/hyperframes-media/assets/sfx/whoosh-short.mp3",
+          "start_seconds": 0.4, "end_seconds": 0.97,
+          "volume": 0.2, "rationale": "title snaps into place" }
+      ],
       "manifest_sha256": "<64-hex>",
       "mix_path": "projects/<id>/assets/audio/<clip_id>-sfx.wav",
       "probe": { "streams": ["..."] } }
