@@ -560,7 +560,7 @@ git -c commit.gpgsign=false commit -m "feat(lemo): add the silent delivery path 
 - Modify: `tests/lemo/test_lemo_sound_design_tool.py`
 
 **Interfaces:**
-- `_mix(cues, target_duration: float, mix_path: Path) -> None` — creates `mix_path.parent`, then calls `AudioMixer().execute({...})` with `operation="full_mix"`, one `role="sfx"` track per cue, `normalize=False`, `ducking={"enabled": False}`, and `target_duration`; raises `SoundDesignError` on mixer failure, a missing output, or a duration mismatch over 0.05 s.
+- `_mix(cues, target_duration: float, mix_path: Path) -> None` — creates `mix_path.parent`, then calls `AudioMixer().execute(...)` with `operation="full_mix"`, one `role="sfx"` track per cue, `normalize=False`, `ducking={"enabled": False}`, and `target_duration`; raises `SoundDesignError` on mixer failure, a missing output, or a duration mismatch over 0.05 s.
 - `_mux(master: Path, mix: Path, output: Path, target_duration: float) -> None` — ffmpeg with `-map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -af apad -t <target_duration> -movflags +faststart`, then atomic `os.replace`.
 - `_op_apply` selected branch: probe the master, use its `format.duration` as `target_duration` (not the authored clip duration, so the final cannot outlast the master), write the mix to `assets/audio/<clip_id>-sfx.wav`, mux, probe the final, verify.
 - Result `data["status"]` is `"mixed"` for a selected plan; `"silent_no_match"`/`"disabled"` otherwise. Include `master_path`, `final_path`, `cue_plan_path`, `mode`, `cues`, `manifest_sha256`, `mix_path`, `master_probe`, `probe`, `audio_expected`.
