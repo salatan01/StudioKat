@@ -343,9 +343,10 @@ record the MP4 as a `lemo_render` B-roll asset, and place that asset at the scen
 `edit_decisions.render_runtime` or route the host composition through Lemo; Lemo renders
 the input clip, while the host keeps its own renderer.
 
-Foley is not currently available: the vendored demos do not provide a standalone
-procedural-foley-only module, so all styles accept `sound: "none"` only. Do not request or
-label a clip as foley until a compatible style module is added and declared in its manifest.
+All fifteen styles keep `sound: "none"` and a silent visual master. Standalone Lemo clips may
+use `lemo_sound_design` at compose to add bundled, local **post-render SFX** (modes `auto`,
+`quiet`, or `off`); this is not style foley, never uses paid or network generation, and
+host-pipeline Lemo B-roll stays silent with the host owning its audio.
 
 ## Available Pipelines
 

@@ -59,7 +59,10 @@ On a name match, play back the style contract in one line and continue.
 - **Mode/length:** cutaway (3–6 s) or micro-explanation (8–20 s). Use the style
   manifest's window; its default is 6 s unless the manifest says otherwise.
 - **Aspect:** the style manifest's `aspects` (16:9, 9:16, 1:1, 4:5, 3:4).
-- **Sound:** `none` (silent graphic) or `foley` when the style ships effects.
+- **Sound:** `none` for every current style; the clip's visual master is silent.
+  Standalone delivery may add bundled **post-render SFX** at compose (the
+  `lemo_sound_design` step); this is not style foley and does not change
+  `clip.json.sound`.
 - **Inputs:** the style manifest's `inputs`. Collect the real files/facts now.
 
 ### Step 3. Build the `brief` artifact (canonical)
@@ -109,7 +112,7 @@ Read the style brief fully. Snapshot its identity and format:
     "fps": "<from the manifest>",
     "duration_seconds": [6, 6]
   },
-  "sound": "<none | foley>",
+  "sound": "none",
   "inputs": ["<names the style requires>"],
   "confirmed_by_user": false,
   "resolution_note": "<canonical-name match | alias match | explicit user choice>"

@@ -22,7 +22,7 @@ All three capabilities degrade on **ONE switch** — whether a HeyGen credential
 | ---------- | -------------------------------------------------- | ---------------------------------------------------- |
 | TTS        | HeyGen Starfish REST (native word timestamps)      | → ElevenLabs → Kokoro (chain `transcribe` for words) |
 | BGM        | HeyGen music **retrieval**                         | Lyria → MusicGen local **generation** (detached)     |
-| SFX        | HeyGen sound-effects **retrieval** (min_score 0.4) | bundled 21-file library (`assets/sfx/`)              |
+| SFX        | HeyGen sound-effects **retrieval** (min_score 0.4) | bundled 19-file library (`assets/sfx/`)              |
 
 - **Request** (`audio_request.json`): `{ provider?, lang?, speed?, lines: [{ id, text, sfx?: [names] }], bgm: { mode?, query?, prompt? } }`. `id` joins each line back to the caller's model (a frame number, a scene id, …). `bgm.mode` = `retrieve | generate | none`; omit for auto (retrieve when credentialed, else generate). An **explicit** `retrieve` is strict — it skips rather than starting a detached generate (for callers with no `wait-bgm` step).
 - **Output** (`audio_meta.json`, id-keyed): `{ tts_provider, voice_id, bgm, bgm_pending, …, voices: [{ id, path, duration_s, words }], sfx: [{ id, name, file, source, offset_s, duration_s, volume }], total_duration_s }`.
@@ -64,7 +64,7 @@ Credential resolution, full key priority, and the local-dependency list are in `
 | Asset | HeyGen `type`                   | Lands in                                                   | Fallback (no credential)                                   |
 | ----- | ------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------- |
 | BGM   | `music`                         | `assets/bgm/track.mp3` (retrieve) · `track.wav` (generate) | Lyria / MusicGen generation                                |
-| SFX   | `sound_effects` (min_score 0.4) | `assets/sfx/<slug>.mp3`                                    | bundled 21-file library (`assets/sfx/*` + `manifest.json`) |
+| SFX   | `sound_effects` (min_score 0.4) | `assets/sfx/<slug>.mp3`                                    | bundled 19-file library (`assets/sfx/*` + `manifest.json`) |
 
 See `references/bgm.md` and `references/sfx.md`.
 

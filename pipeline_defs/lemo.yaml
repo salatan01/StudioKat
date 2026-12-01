@@ -39,7 +39,7 @@ stages:
     review_focus:
       - Exactly one style is chosen from the curated fifteen; ambiguous requests asked one question
       - The clip-not-film limit holds (cutaway 3-6 s, micro-explanation 8-20 s; never a film)
-      - duration, aspect, sound and inputs are locked into the style_lock
+      - duration, aspect and inputs are locked into the style_lock; sound is "none" and post-render SFX is a compose concern
       - style_lock.source carries brief_md, manifest and demo_dir paths
       - decision_log records style_selection and the clip length mode
     success_criteria:
@@ -78,9 +78,11 @@ stages:
       - final_review
     required_tools:
       - lemo_render
+      - lemo_sound_design
       - visual_qa
     tools_available:
       - lemo_render
+      - lemo_sound_design
       - visual_qa
     checkpoint_required: true
     human_approval_default: false
@@ -88,9 +90,11 @@ stages:
       - final.mp4 exists and plays; duration matches the locked clip length
       - Contact sheet read in full; four full-size frames inspected
       - render_report.metadata.lemo_qa names the contact sheet, inspected frames, probe and output
+      - bundled local SFX only; sound cue plan present; final audio reviewed or its absence documented
       - final_review promise_preservation.render_runtime_used == "lemo"
     success_criteria:
       - Schema-valid render_report with metadata.lemo_qa
       - Schema-valid final_review; render_runtime_used == "lemo"
       - Output is projects/<id>/renders/final.mp4 and the ffprobe passes
+      - final.mp4 has the intended sound/audio or a documented silent_no_match/disabled result
       - Contact sheet and at least four full-size frames exist under review/

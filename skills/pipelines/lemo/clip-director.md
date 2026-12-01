@@ -32,11 +32,13 @@ The page owns the frame and must expose, exactly:
 - `window.READY = true` — set **only after** `document.fonts.ready` (and any
   images/JSON) resolve, so no frame is drawn with a fallback face.
 
-Optional: `window.EV` (foley/narration events) and `window.TEXTS(t)` (readable
-text boxes). Fonts come from the pinned OFL manifest under
-`/assets/fonts/<path>` — the render server root is `library/`. A clip that lives
-outside the library is mounted at `/@film/`, and engine imports stay absolute
-from the library root (`/core/...`, `/styles/<id>/demo/...`).
+Optional: `window.EV` (style-specific events) and `window.TEXTS(t)` (readable
+text boxes). `window.EV` is **not a sound-cue contract** — the clip's sound
+design is chosen from the rendered visual beats at compose, not from these
+events. Fonts come from the pinned OFL manifest under `/assets/fonts/<path>` —
+the render server root is `library/`. A clip that lives outside the library is
+mounted at `/@film/`, and engine imports stay absolute from the library root
+(`/core/...`, `/styles/<id>/demo/...`).
 
 ## Process
 
