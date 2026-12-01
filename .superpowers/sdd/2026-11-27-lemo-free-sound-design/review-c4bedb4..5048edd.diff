@@ -1,0 +1,648 @@
+# Review package: c4bedb4..5048edd
+
+## Commits
+5048edd docs(lemo): document bundled post-render SFX in compose
+
+## Files changed
+ .agents/skills/hyperframes-media/SKILL.md          |   4 +-
+ .agents/skills/hyperframes-media/references/sfx.md |   8 +-
+ .agents/skills/hyperframes-media/scripts/audio.mjs |   2 +-
+ .../skills/hyperframes-media/scripts/lib/sfx.mjs   |   2 +-
+ AGENT_GUIDE.md                                     |   7 +-
+ pipeline_defs/lemo.yaml                            |   6 +-
+ skills/pipelines/lemo/clip-director.md             |  12 +-
+ skills/pipelines/lemo/compose-director.md          | 148 ++++++++++++++++++---
+ skills/pipelines/lemo/idea-director.md             |   7 +-
+ tests/contracts/test_lemo_sound_design_docs.py     |  54 ++++++++
+ 10 files changed, 210 insertions(+), 40 deletions(-)
+
+## Diff
+diff --git a/.agents/skills/hyperframes-media/SKILL.md b/.agents/skills/hyperframes-media/SKILL.md
+index 33d77eb..7fb4971 100644
+--- a/.agents/skills/hyperframes-media/SKILL.md
++++ b/.agents/skills/hyperframes-media/SKILL.md
+@@ -15,21 +15,21 @@ Workflows do NOT hand-roll audio or vendor a copy. There is one engine — **`sc
+ # <MEDIA_DIR> = this skill's directory
+ node <MEDIA_DIR>/scripts/audio.mjs --request ./audio_request.json --hyperframes . --out ./audio_meta.json
+ ```
+ 
+ All three capabilities degrade on **ONE switch** — whether a HeyGen credential is present (resolved from `$HEYGEN_API_KEY` / `$HYPERFRAMES_API_KEY` / `~/.heygen`, **not** the CLI):
+ 
+ | Capability | HeyGen credential present                          | absent                                               |
+ | ---------- | -------------------------------------------------- | ---------------------------------------------------- |
+ | TTS        | HeyGen Starfish REST (native word timestamps)      | → ElevenLabs → Kokoro (chain `transcribe` for words) |
+ | BGM        | HeyGen music **retrieval**                         | Lyria → MusicGen local **generation** (detached)     |
+-| SFX        | HeyGen sound-effects **retrieval** (min_score 0.4) | bundled 21-file library (`assets/sfx/`)              |
++| SFX        | HeyGen sound-effects **retrieval** (min_score 0.4) | bundled 19-file library (`assets/sfx/`)              |
+ 
+ - **Request** (`audio_request.json`): `{ provider?, lang?, speed?, lines: [{ id, text, sfx?: [names] }], bgm: { mode?, query?, prompt? } }`. `id` joins each line back to the caller's model (a frame number, a scene id, …). `bgm.mode` = `retrieve | generate | none`; omit for auto (retrieve when credentialed, else generate). An **explicit** `retrieve` is strict — it skips rather than starting a detached generate (for callers with no `wait-bgm` step).
+ - **Output** (`audio_meta.json`, id-keyed): `{ tts_provider, voice_id, bgm, bgm_pending, …, voices: [{ id, path, duration_s, words }], sfx: [{ id, name, file, source, offset_s, duration_s, volume }], total_duration_s }`.
+ - `--only tts,bgm,sfx` runs a subset and **merges** into an existing `--out` (e.g. TTS+BGM early, SFX once cues exist).
+ - BGM generate is spawned **detached** (`bgm_pending: true`) — run `scripts/wait-bgm.mjs` before assembling.
+ - `scripts/heygen-tts.mjs` is a single-shot CLI over the same code (one text → wav + words) for when you just need HeyGen TTS without a request file.
+ 
+ Full flag list + the `audio_meta.json` schema live in the header of `scripts/audio.mjs`. The references below cover the provider details and edge cases behind each capability.
+ 
+ ## Preflight — show sign-in status before any audio
+@@ -57,21 +57,21 @@ Credential resolution, full key priority, and the local-dependency list are in `
+ | 2     | ElevenLabs                    | `$ELEVENLABS_API_KEY` set                    | No — chain `transcribe` after                                    |
+ | 3     | Kokoro-82M (local, 54 voices) | always (no key required)                     | No — chain `transcribe` after                                    |
+ 
+ > The published `hyperframes tts` CLI is often the local-only build (its `--help` says "Kokoro-82M", no `--provider`/`--words`) and silently falls back to Kokoro even with `$HEYGEN_API_KEY` set. That is why the engine's HeyGen path is the self-contained `scripts/heygen-tts.mjs` (REST), NOT the CLI; the CLI is used only for the Kokoro path. See `references/tts.md`.
+ 
+ **BGM & SFX** — by default **retrieved** from the HeyGen audio library (`/v3/audio/sounds`), same credential as HeyGen TTS, with the no-credential fallback from the switch above:
+ 
+ | Asset | HeyGen `type`                   | Lands in                                                   | Fallback (no credential)                                   |
+ | ----- | ------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------- |
+ | BGM   | `music`                         | `assets/bgm/track.mp3` (retrieve) · `track.wav` (generate) | Lyria / MusicGen generation                                |
+-| SFX   | `sound_effects` (min_score 0.4) | `assets/sfx/<slug>.mp3`                                    | bundled 21-file library (`assets/sfx/*` + `manifest.json`) |
++| SFX   | `sound_effects` (min_score 0.4) | `assets/sfx/<slug>.mp3`                                    | bundled 19-file library (`assets/sfx/*` + `manifest.json`) |
+ 
+ See `references/bgm.md` and `references/sfx.md`.
+ 
+ ## Routing
+ 
+ | Task                                                                | Read                                         |
+ | ------------------------------------------------------------------- | -------------------------------------------- |
+ | The audio engine — request/meta schema, `--only`, the switch        | `scripts/audio.mjs` (header comment)         |
+ | `npx hyperframes tts` / `heygen-tts.mjs` — providers, voices, words | `references/tts.md`                          |
+ | BGM — HeyGen retrieval + local Lyria / MusicGen generation          | `references/bgm.md`                          |
+diff --git a/.agents/skills/hyperframes-media/references/sfx.md b/.agents/skills/hyperframes-media/references/sfx.md
+index 6df3268..6e4b33a 100644
+--- a/.agents/skills/hyperframes-media/references/sfx.md
++++ b/.agents/skills/hyperframes-media/references/sfx.md
+@@ -1,16 +1,16 @@
+ # Sound effects (SFX)
+ 
+ Named sound effects, produced by the shared audio engine (`scripts/audio.mjs` → `scripts/lib/sfx.mjs`). **Provider-gated** by the engine's one switch — whether a HeyGen credential is present, decided once (not per cue):
+ 
+ - **HeyGen credential present → retrieve every cue** from HeyGen's audio library (`/v3/audio/sounds`, `type=sound_effects`, `min_score=0.4`). Search-and-download, **not** generation. The bundled library is NOT consulted.
+-- **No credential → the bundled 21-file library** (`assets/sfx/` + `manifest.json`): match each cue name, copy the matched file into the project. Offline, deterministic, free.
++- **No credential → the bundled 19-file library** (`assets/sfx/` + `manifest.json`): match each cue name, copy the matched file into the project. Offline, deterministic, free.
+ 
+ There is no `npx hyperframes sfx` command. SFX is never generated — it is retrieved (online) or taken from the bundled library (offline).
+ 
+ ## Cues — request → meta
+ 
+ Each line names the effects it wants: `lines[].sfx: ["whoosh", "ui click"]`. The engine flattens these into cues, resolves them per the switch, dedupes identical `(id, name)` pairs (the same effect named twice downloads/copies once), and writes `audio_meta.sfx[]`:
+ 
+ ```jsonc
+ {
+   "id": "3",                       // joins the cue to the caller's model (frame / scene / segment)
+@@ -24,19 +24,19 @@ Each line names the effects it wants: `lines[].sfx: ["whoosh", "ui click"]`. The
+ ```
+ 
+ A cue that matches nothing is **skipped** (recorded as an anomaly); SFX never blocks a render.
+ 
+ ## HeyGen retrieval (credentialed)
+ 
+ `searchSounds(name, "sound_effects", { limit: 3, minScore: 0.4 })` → top hit → `assets/sfx/<slug>.mp3`. Results are ranked by `score` (each carries a presigned `audio_url`, `duration`, `description`). The floor is **0.4** because good SFX hits score ~0.5–0.67 — below the API's default `0.7`, which would silently drop most named cues (only whoosh/swoosh-family clears 0.7). `duration_s` comes from the result (else 1.0). Name effects concretely (`glass shatter`, not `dramatic sound`); a vague query returns a poor match.
+ 
+ ## Bundled library (no credential)
+ 
+-21 curated files in `assets/sfx/`, indexed by `manifest.json` — `{ file, duration, description }` per key (e.g. `whoosh`, `pop`, `click`, `chime`, `riser`, `impact-bass-1`, `glitch-1`, `typing`, …). A cue name resolves by **manifest key, file basename, or slug**, so `whoosh`, `whoosh.mp3`, or `"ui click"` (→ slug) all match. Matched files are copied into the project's `assets/sfx/`; `duration_s` comes from the manifest, so timing is known **offline** — e.g. `riser` is 10.03s, so trigger it at `climax − 10.03s`. The manifest's `description` field carries placement hints per effect; read `assets/sfx/manifest.json` for the full set and usage.
++19 curated files in `assets/sfx/`, indexed by `manifest.json` — `{ file, duration, description }` per key (e.g. `whoosh`, `pop`, `click`, `chime`, `riser`, `impact-bass-1`, `glitch-1`, `typing`, …). A cue name resolves by **manifest key, file basename, or slug**, so `whoosh`, `whoosh.mp3`, or `"ui click"` (→ slug) all match. Matched files are copied into the project's `assets/sfx/`; `duration_s` comes from the manifest, so timing is known **offline** — e.g. `riser` is 10.03s, so trigger it at `climax − 10.03s`. The manifest's `description` field carries placement hints per effect; read `assets/sfx/manifest.json` for the full set and usage.
+ 
+ ## Rules
+ 
+ - **Volume ~0.35.** SFX must sit under narration and BGM, not fight them.
+ - **No match → skip, don't fail.** A missing effect logs an anomaly and moves on; never a render blocker.
+-- **Retrieval (credentialed) or bundled library (offline) — never generation.** You search HeyGen by text, or match a name against the 21-file manifest.
++- **Retrieval (credentialed) or bundled library (offline) — never generation.** You search HeyGen by text, or match a name against the 19-file manifest.
+ - **One asset per distinct name.** Reuse across lines is deduped to a single download/copy, many cues.
+-- **The switch is global, not per cue.** With a credential, retrieval handles even the long tail (effects not in the 21); without one, only the 21 bundled names resolve.
++- **The switch is global, not per cue.** With a credential, retrieval handles even the long tail (effects not in the 19); without one, only the 19 bundled names resolve.
+diff --git a/.agents/skills/hyperframes-media/scripts/audio.mjs b/.agents/skills/hyperframes-media/scripts/audio.mjs
+index 0532a0c..9f42c80 100644
+--- a/.agents/skills/hyperframes-media/scripts/audio.mjs
++++ b/.agents/skills/hyperframes-media/scripts/audio.mjs
+@@ -4,21 +4,21 @@
+ // …). Workflows do NOT vendor a copy: they write a neutral `audio_request.json`
+ // (a tiny per-workflow adapter maps their storyboard/scenes into it) and call:
+ //
+ //   node <MEDIA_DIR>/scripts/audio.mjs --request ./audio_request.json --hyperframes . --out ./audio_meta.json
+ //
+ // The three capabilities degrade on ONE switch — whether HeyGen is configured
+ // (credential present, NOT the CLI). This mirrors the table in ../SKILL.md:
+ //
+ //   TTS : HeyGen REST → ElevenLabs → Kokoro (CLI)
+ //   BGM : HeyGen retrieve  → (no credential) Lyria/MusicGen generate
+-//   SFX : HeyGen retrieve  → (no credential) bundled 21-file library
++//   SFX : HeyGen retrieve  → (no credential) bundled 19-file library
+ //
+ // ── audio_request.json (input) ────────────────────────────────────────────────
+ //   {
+ //     "provider": "auto",          // auto|heygen|elevenlabs|kokoro (override: --provider)
+ //     "lang": "en", "speed": 1.0,
+ //     "lines": [                   // one TTS unit each; id joins back to the caller's model
+ //       { "id": "01", "text": "...", "sfx": ["whoosh", "ui click"] }
+ //     ],
+ //     "bgm": { "mode": "retrieve", // retrieve|generate|none (override: --bgm-mode / --no-bgm)
+ //              "query": "calm cinematic underscore",   // mood for retrieval
+diff --git a/.agents/skills/hyperframes-media/scripts/lib/sfx.mjs b/.agents/skills/hyperframes-media/scripts/lib/sfx.mjs
+index c3e33b2..d7d8834 100644
+--- a/.agents/skills/hyperframes-media/scripts/lib/sfx.mjs
++++ b/.agents/skills/hyperframes-media/scripts/lib/sfx.mjs
+@@ -1,18 +1,18 @@
+ // sfx.mjs — sound effects for the media audio engine. Provider-gated (NOT a
+ // per-cue merge): the decision is made once, by whether HeyGen is configured —
+ // mirroring how TTS and BGM degrade.
+ //
+ //   HeyGen credential present  →  retrieve EVERY cue from HeyGen's audio library
+ //        (/v3/audio/sounds, type=sound_effects, min_score=0.4). The bundled
+ //        library is NOT consulted.
+-//   HeyGen credential absent   →  resolve cues against the bundled 21-file
++//   HeyGen credential absent   →  resolve cues against the bundled 19-file
+ //        library (assets/sfx/manifest.json), copying matched files into the
+ //        project. Offline, deterministic, free.
+ //
+ // A cue that matches nothing is skipped (recorded as an anomaly); SFX never
+ // blocks a render. Every cue sits at volume ~0.35, under voice + BGM.
+ 
+ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { downloadTo, searchSounds } from "./heygen.mjs";
+ 
+diff --git a/AGENT_GUIDE.md b/AGENT_GUIDE.md
+index 71eabe2..e99d858 100644
+--- a/AGENT_GUIDE.md
++++ b/AGENT_GUIDE.md
+@@ -336,23 +336,24 @@ vendored Lemo styles (Swiss Motion, Midcentury Toon, Dataviz, ...):
+ 
+ #### Lemo B-roll inside a host pipeline
+ 
+ The `editor` and `animated-explainer` pipelines may use a scene with `type: "broll"`
+ and a `lemo` block for a code-drawn cutaway. Render that scene with `lemo_render`,
+ record the MP4 as a `lemo_render` B-roll asset, and place that asset at the scene's
+ `start_seconds`/`end_seconds`. This does **not** change the host pipeline's
+ `edit_decisions.render_runtime` or route the host composition through Lemo; Lemo renders
+ the input clip, while the host keeps its own renderer.
+ 
+-Foley is not currently available: the vendored demos do not provide a standalone
+-procedural-foley-only module, so all styles accept `sound: "none"` only. Do not request or
+-label a clip as foley until a compatible style module is added and declared in its manifest.
++All fifteen styles keep `sound: "none"` and a silent visual master. Standalone Lemo clips may
++use `lemo_sound_design` at compose to add bundled, local **post-render SFX** (modes `auto`,
++`quiet`, or `off`); this is not style foley, never uses paid or network generation, and
++host-pipeline Lemo B-roll stays silent with the host owning its audio.
+ 
+ ## Available Pipelines
+ 
+ | Pipeline | Best For | Stability |
+ |----------|----------|-----------|
+ | `animated-explainer` | Topic to fully generated explainer | production |
+ | `talking-head` | Footage-led speaker videos | beta |
+ | `screen-demo` | Screen recordings and walkthroughs | production |
+ | `clip-factory` | Many clips from one long source | beta |
+ | `podcast-repurpose` | Podcast highlights and derivatives | beta |
+diff --git a/pipeline_defs/lemo.yaml b/pipeline_defs/lemo.yaml
+index 70428c9..e83454e 100644
+--- a/pipeline_defs/lemo.yaml
++++ b/pipeline_defs/lemo.yaml
+@@ -32,21 +32,21 @@ stages:
+       - decision_log
+     required_tools:
+       - lemo_render
+     tools_available:
+       - lemo_render
+     checkpoint_required: true
+     human_approval_default: true
+     review_focus:
+       - Exactly one style is chosen from the curated fifteen; ambiguous requests asked one question
+       - The clip-not-film limit holds (cutaway 3-6 s, micro-explanation 8-20 s; never a film)
+-      - duration, aspect, sound and inputs are locked into the style_lock
++      - duration, aspect and inputs are locked into the style_lock; sound is "none" and post-render SFX is a compose concern
+       - style_lock.source carries brief_md, manifest and demo_dir paths
+       - decision_log records style_selection and the clip length mode
+     success_criteria:
+       - Schema-valid brief and style_lock artifacts
+       - style_lock.style_id is one of the fifteen lemo styles with engine "lemo"
+       - The 15-style menu and the one-idea subject were played back to the user before approval
+ 
+   - name: clip
+     skill: pipelines/lemo/clip-director
+     required_artifacts_in:
+@@ -71,26 +71,30 @@ stages:
+ 
+   - name: compose
+     skill: pipelines/lemo/compose-director
+     required_artifacts_in:
+       - lemo_clip
+     produces:
+       - render_report
+       - final_review
+     required_tools:
+       - lemo_render
++      - lemo_sound_design
+       - visual_qa
+     tools_available:
+       - lemo_render
++      - lemo_sound_design
+       - visual_qa
+     checkpoint_required: true
+     human_approval_default: false
+     review_focus:
+       - final.mp4 exists and plays; duration matches the locked clip length
+       - Contact sheet read in full; four full-size frames inspected
+       - render_report.metadata.lemo_qa names the contact sheet, inspected frames, probe and output
++      - bundled local SFX only; sound cue plan present; final audio reviewed or its absence documented
+       - final_review promise_preservation.render_runtime_used == "lemo"
+     success_criteria:
+       - Schema-valid render_report with metadata.lemo_qa
+       - Schema-valid final_review; render_runtime_used == "lemo"
+       - Output is projects/<id>/renders/final.mp4 and the ffprobe passes
++      - final.mp4 has the intended sound/audio or a documented silent_no_match/disabled result
+       - Contact sheet and at least four full-size frames exist under review/
+diff --git a/skills/pipelines/lemo/clip-director.md b/skills/pipelines/lemo/clip-director.md
+index dac2f71..089176f 100644
+--- a/skills/pipelines/lemo/clip-director.md
++++ b/skills/pipelines/lemo/clip-director.md
+@@ -25,25 +25,27 @@ then validate and render **stills** for approval.
+ ## The page contract
+ 
+ The page owns the frame and must expose, exactly:
+ 
+ - `window.DUR` — the clip length in seconds (a positive number, equal to
+   `clip.json.duration_seconds`).
+ - `window.render(t)` — draws the frame at second `t`. Pure and deterministic.
+ - `window.READY = true` — set **only after** `document.fonts.ready` (and any
+   images/JSON) resolve, so no frame is drawn with a fallback face.
+ 
+-Optional: `window.EV` (foley/narration events) and `window.TEXTS(t)` (readable
+-text boxes). Fonts come from the pinned OFL manifest under
+-`/assets/fonts/<path>` — the render server root is `library/`. A clip that lives
+-outside the library is mounted at `/@film/`, and engine imports stay absolute
+-from the library root (`/core/...`, `/styles/<id>/demo/...`).
++Optional: `window.EV` (style-specific events) and `window.TEXTS(t)` (readable
++text boxes). `window.EV` is **not a sound-cue contract** — the clip's sound
++design is chosen from the rendered visual beats at compose, not from these
++events. Fonts come from the pinned OFL manifest under `/assets/fonts/<path>` —
++the render server root is `library/`. A clip that lives outside the library is
++mounted at `/@film/`, and engine imports stay absolute from the library root
++(`/core/...`, `/styles/<id>/demo/...`).
+ 
+ ## Process
+ 
+ ### Step 1. Seed the workspace
+ 
+ ```
+ .venv/bin/python -c "from tools.video.lemo_render import LemoRender; \
+   print(LemoRender().execute({'operation':'new','project_id':'<id>','clip_id':'<clip_id>',\
+   'style_id':'<style>','duration_seconds':6,'aspect':'16:9'}).data)"
+ ```
+diff --git a/skills/pipelines/lemo/compose-director.md b/skills/pipelines/lemo/compose-director.md
+index 20eed02..33cfdd6 100644
+--- a/skills/pipelines/lemo/compose-director.md
++++ b/skills/pipelines/lemo/compose-director.md
+@@ -1,111 +1,217 @@
+ # Compose Director — Lemo Pipeline
+ 
+ ## When To Use
+ 
+-Final stage of `lemo`, after the `lemo_clip` checkpoint is approved. You render
+-the clip to `projects/<id>/renders/final.mp4`, inspect it, and write the
+-`render_report` and `final_review`.
++Final stage of `lemo`, after the `lemo_clip` checkpoint is approved. You render the
++clip to a **silent visual master**, add the bundled post-render SFX, inspect the
++result, and write the `render_report` and `final_review`.
+ 
+ ## Hard Rules
+ 
+ - **`lemo_render` is the only runtime.** The clip is rendered by the vendored
+   Lemo engine; `render_runtime` is `lemo`. Remotion, HyperFrames and FFmpeg are
+   not substitutes — `video_compose` rejects `lemo` work, and a runtime swap is a
+   contract violation.
++- **The master is silent.** `clip.json.sound` stays `"none"` and the visual
++  master (`renders/visual-master.mp4`) must have no audio. Accents are added
++  post-render by `lemo_sound_design` onto a copy; the tool never re-encodes video.
+ - **Inspect the real output.** A render is not done until you have read the
+   contact sheet and four full-size frames and probed the file. Do not present a
+   clip you have not looked at.
+ - **Deterministic render.** Re-running the same clip must produce the same
+   frames; do not introduce a clock or randomness at compose time.
++- **SFX is bundled and local.** Cue only from the visible beats and the bundled
++  `.agents/skills/hyperframes-media/assets/sfx/manifest.json`. Never generate
++  audio over the network, and never ask the user to pick individual effects.
+ 
+ ## Process
+ 
+-### Step 1. Render the MP4
++### Step 1. Render the visual master
++
++Render the silent master to a stable path, not the final:
+ 
+ ```
+ .venv/bin/python -c "from tools.video.lemo_render import LemoRender; \
+   print(LemoRender().execute({'operation':'render','project_id':'<id>','clip_id':'<clip_id>',\
+-  'output_path':'renders/final.mp4'}).data)"
++  'output_path':'renders/visual-master.mp4'}).data)"
+ ```
+ 
+ Run it inside the Nix shell (`nix develop -c bash -lc '<cmd>'`) — Node and
+ Chromium come from there. For a long clip, `render_start` returns a `job_id`; poll
+ `job_status` (and `job_cancel` to stop). `render` runs `ffprobe` and asserts an
+ H.264 stream, `yuv420p`/`yuvj420p`, the locked size/fps, duration within one
+ frame, and no audio when `sound == "none"`.
+ 
+ ### Step 2. Build the review evidence
+ 
+ `stills` writes the frames and the labelled **contact** sheet under
+-`projects/<id>/review/<clip_id>/`. Then run `report` to assemble the QA block:
++`projects/<id>/review/<clip_id>/`. Then run `report` **with
++`output_path: 'renders/visual-master.mp4'`** so `lemo_qa` describes the silent
++master:
+ 
+ ```
+ .venv/bin/python -c "from tools.video.lemo_render import LemoRender; \
+-  print(LemoRender().execute({'operation':'report','project_id':'<id>','clip_id':'<clip_id>'}).data)"
++  print(LemoRender().execute({'operation':'report','project_id':'<id>','clip_id':'<clip_id>',\
++  'output_path':'renders/visual-master.mp4'}).data)"
+ ```
+ 
+ `report` returns `lemo_qa` with `style_id`, `clip_id`, `duration_seconds`,
+ `resolution`, `fps`, `contact_sheet`, `frames` (at least four), `probe` and
+-`output_path`.
++`output_path` (the master). Passing `output_path` explicitly is required:
++`report` defaults to `renders/final.mp4`, which does not exist yet.
+ 
+ ### Step 3. Inspect
+ 
+ Read the **contact** sheet in full, then open **four** full-size frames — an
+ opening, a middle and a late frame plus the peak beat. Confirm each of the
+ following and record an issue for any that fails:
+ 
+ - `ffprobe`: container valid, duration matches the locked clip length, size and
+-  fps match, audio present only when the clip is not silent, no black frames.
++  fps match, no audio (the master is silent), no black frames.
+ - The frame is not blank; text is readable; the style reads as intended.
+ - The composition is the user's subject, not the demo's.
+ 
+-### Step 4. Write `render_report` + `final_review` (canonical)
++### Step 4. Choose 0–3 cues
++
++Read `.agents/skills/hyperframes-media/assets/sfx/manifest.json` and match its
++effect **descriptions** to the visible beats in the frames you just inspected.
++`window.EV` is **not a sound-cue contract** — it never authorized a cue and a
++missing/extra `EV` entry is not evidence for or against an accent. Choose from
++the picture:
++
++- Prefer **one to three distinct accents**; zero is fine for a graphic that needs
++  no sound.
++- Never add a cue for an action that is not on screen.
++- Default mode is `auto`; use `quiet` for a subtle brief and `off` when the user
++  asked for silence. Do not ask the user to choose individual effects.
++- The catalog key plus the manifest hash pins the exact source file; the tool
++  result records the resolved path.
++
++### Step 5. Write the cue plan
++
++Write `projects/<id>/lemo/sound-design.json` with the schema's fields
++(`schemas/lemo/sound_design.schema.json`). Compute the manifest hash first:
++
++```
++.venv/bin/python -c "from tools.video.lemo.sound_design import manifest_sha256; print(manifest_sha256())"
++```
++
++Example:
++
++```json
++{
++  "version": "1.0",
++  "clip_id": "<clip_id>",
++  "mode": "auto",
++  "duration_seconds": 6,
++  "master_path": "renders/visual-master.mp4",
++  "output_path": "renders/final.mp4",
++  "library": {
++    "manifest": ".agents/skills/hyperframes-media/assets/sfx/manifest.json",
++    "sha256": "<64-hex>"
++  },
++  "cues": [
++    { "catalog_key": "whoosh-short", "start_seconds": 0.4,
++      "volume": 0.2, "rationale": "title snaps into place" }
++  ],
++  "selection": { "status": "selected", "reason": "one accent on the title" }
++}
++```
++
++### Step 6. Run the sound design
+ 
+-`render_report` carries the output and the QA block under `metadata.lemo_qa`:
++```
++.venv/bin/python -c "from tools.video.lemo_sound_design import LemoSoundDesign; \
++  print(LemoSoundDesign().execute({'operation':'apply','project_id':'<id>','clip_id':'<clip_id>'}).data)"
++```
++
++Confirm `status` is `mixed`, `silent_no_match`, or `disabled`. The video is
++copied from the master and audio is muxed in; the final is
++`projects/<id>/renders/final.mp4` (and `mix_path` / `final_path` in the result
++points at it).
++
++### Step 7. Listen
++
++**Listen** to the final with
++`ffplay -nodisp -autoexit projects/<id>/renders/final.mp4` if a playback device
++exists. The final's video stream is copied from the master, so the master frames
++you inspected are the final frames; still probe the final to confirm dimensions,
++FPS, duration, and audio. If no playback device exists, record that limitation in
++`final_review.checks.audio_spotcheck.issues` — an ffprobe audio stream alone is
++not a listening review.
++
++### Step 8. Write `render_report` + `final_review` (canonical)
++
++`render_report.outputs` is the **final** MP4, with `audio_codec: "aac"` when
++mixed and no `audio_codec` for a silent copy. `verification_notes` names both
++probes (master and final). `metadata.lemo_qa` is the master QA block from
++`report`; `metadata.sound_design` is the tool result (status, cue plan path,
++cues, manifest hash, mix path, final probe):
+ 
+ ```json
+ {
+   "version": "1.0",
+   "outputs": [
+     { "path": "projects/<id>/renders/final.mp4", "format": "mp4", "codec": "h264",
++      "audio_codec": "aac",
+       "resolution": "1920x1080", "fps": 24, "duration_seconds": 6,
+       "file_size_bytes": 12345 }
+   ],
+-  "verification_notes": ["ffprobe: h264 yuv420p 1920x1080 24fps 6.0s, no audio"],
+-  "metadata": { "lemo_qa": { "style_id": "<id>", "clip_id": "<clip_id>",
+-    "duration_seconds": 6, "resolution": "1920x1080", "fps": 24,
+-    "contact_sheet": "projects/<id>/review/<clip_id>-contact.png",
+-    "frames": ["<frame 1>", "<frame 2>", "<frame 3>", "<frame 4>"],
+-    "probe": { "streams": ["..."] }, "output_path": "projects/<id>/renders/final.mp4" } }
++  "verification_notes": [
++    "master ffprobe: h264 yuv420p 1920x1080 24fps 6.0s, no audio",
++    "final ffprobe: h264 + aac 1920x1080 24fps 6.0s"
++  ],
++  "metadata": {
++    "lemo_qa": { "style_id": "<id>", "clip_id": "<clip_id>",
++      "duration_seconds": 6, "resolution": "1920x1080", "fps": 24,
++      "contact_sheet": "projects/<id>/review/<clip_id>-contact.png",
++      "frames": ["<frame 1>", "<frame 2>", "<frame 3>", "<frame 4>"],
++      "probe": { "streams": ["..."] },
++      "output_path": "projects/<id>/renders/visual-master.mp4" },
++    "sound_design": { "status": "mixed",
++      "cue_plan_path": "projects/<id>/lemo/sound-design.json",
++      "cues": ["whoosh-short"],
++      "manifest_sha256": "<64-hex>",
++      "mix_path": "projects/<id>/assets/audio/<clip_id>-sfx.wav",
++      "probe": { "streams": ["..."] } }
++  }
+ }
+ ```
+ 
+-`final_review` records the self-review; `checks.promise_preservation.render_runtime_used`
++`final_review.output_path` is the **final**; `checks.technical_probe.has_audio`
++is `true` only when the final is mixed (false for `silent_no_match` / `disabled`);
++`checks.audio_spotcheck` uses the existing fields honestly —
++`narration_present: false`, `music_present: false`, `unexpected_silence` only for
++an unexpected gap, `clipping_detected` from the listen, and `mix_intelligible`
++only if you actually listened. Put intentional-silence reasons or listening
++limitations in `audio_spotcheck.issues`. `checks.promise_preservation.render_runtime_used`
+ must be `"lemo"`, and `checks.visual_spotcheck.frames_sampled` must be at least 4
+ with the inspected `frame_paths`:
+ 
+ ```json
+ {
+   "version": "1.0",
+   "output_path": "projects/<id>/renders/final.mp4",
+   "status": "pass",
+   "checks": {
+     "technical_probe": { "valid_container": true, "duration_seconds": 6,
+-      "resolution": "1920x1080", "fps": 24, "has_audio": false, "codec": "h264" },
++      "resolution": "1920x1080", "fps": 24, "has_audio": true, "codec": "h264" },
+     "visual_spotcheck": { "frames_sampled": 4, "frame_paths": ["...", "..."],
+       "black_frames_detected": false, "unreadable_text": false },
+-    "audio_spotcheck": { "narration_present": false, "unexpected_silence": false },
++    "audio_spotcheck": { "narration_present": false, "music_present": false,
++      "unexpected_silence": false, "clipping_detected": false,
++      "mix_intelligible": true, "issues": [] },
+     "promise_preservation": { "delivery_promise_honored": true,
+       "render_runtime_used": "lemo", "runtime_swap_detected": false },
+     "subtitle_check": { "subtitles_expected": false, "subtitles_present": false }
+   },
+   "recommended_action": "present_to_user"
+ }
+ ```
+ 
+-### Step 5. Submit
++### Step 9. Submit
+ 
+ Validate both artifacts against their schemas and write the checkpoint. `compose`
+ is **not** gated (`human_approval_default: false`) — proceed to present, unless a
+ review finding sets `final_review.status` to `revise` or `fail`, in which case
+ fix and re-render.
+diff --git a/skills/pipelines/lemo/idea-director.md b/skills/pipelines/lemo/idea-director.md
+index cde9e28..3ddff27 100644
+--- a/skills/pipelines/lemo/idea-director.md
++++ b/skills/pipelines/lemo/idea-director.md
+@@ -52,21 +52,24 @@ different style and say why.
+ ### Step 1. Resolve and confirm the style
+ 
+ Run the loader. On ambiguity, present the candidates and ask **one question**.
+ On a name match, play back the style contract in one line and continue.
+ 
+ ### Step 2. Lock length, aspect, sound and inputs
+ 
+ - **Mode/length:** cutaway (3–6 s) or micro-explanation (8–20 s). Use the style
+   manifest's window; its default is 6 s unless the manifest says otherwise.
+ - **Aspect:** the style manifest's `aspects` (16:9, 9:16, 1:1, 4:5, 3:4).
+-- **Sound:** `none` (silent graphic) or `foley` when the style ships effects.
++- **Sound:** `none` for every current style; the clip's visual master is silent.
++  Standalone delivery may add bundled **post-render SFX** at compose (the
++  `lemo_sound_design` step); this is not style foley and does not change
++  `clip.json.sound`.
+ - **Inputs:** the style manifest's `inputs`. Collect the real files/facts now.
+ 
+ ### Step 3. Build the `brief` artifact (canonical)
+ 
+ ```json
+ {
+   "version": "1.0",
+   "title": "<clip title>",
+   "hook": "<the one idea the clip must make legible>",
+   "key_points": ["<the beat(s) the clip shows>"],
+@@ -102,21 +105,21 @@ Read the style brief fully. Snapshot its identity and format:
+     "brief_md": ".agents/skills/lemo/briefs/<id>.md",
+     "manifest": "styles/lemo/<id>.json",
+     "demo_dir": ".agents/skills/lemo/library/styles/<id>/demo"
+   },
+   "format": {
+     "aspect": "<one of the manifest aspects>",
+     "resolution": "<16:9 -> 1920x1080, 9:16 -> 1080x1920, 1:1 -> 1080x1080, 4:5 -> 1080x1350, 3:4 -> 1080x1440>",
+     "fps": "<from the manifest>",
+     "duration_seconds": [6, 6]
+   },
+-  "sound": "<none | foley>",
++  "sound": "none",
+   "inputs": ["<names the style requires>"],
+   "confirmed_by_user": false,
+   "resolution_note": "<canonical-name match | alias match | explicit user choice>"
+ }
+ ```
+ 
+ `format.duration_seconds` is `[min, max]` and must equal the manifest's window.
+ The clip's own length lives in `lemo_clip.duration_seconds`, not here.
+ 
+ ### Step 5. Log the decisions (`decision_log`, append-only)
+diff --git a/tests/contracts/test_lemo_sound_design_docs.py b/tests/contracts/test_lemo_sound_design_docs.py
+new file mode 100644
+index 0000000..f567dee
+--- /dev/null
++++ b/tests/contracts/test_lemo_sound_design_docs.py
+@@ -0,0 +1,54 @@
++from pathlib import Path
++
++import yaml
++
++REPO_ROOT = Path(__file__).resolve().parents[2]
++
++
++def read(rel):
++    return (REPO_ROOT / rel).read_text(encoding="utf-8")
++
++
++def test_lemo_compose_stage_requires_sound_design():
++    manifest = yaml.safe_load(read("pipeline_defs/lemo.yaml"))
++    compose = next(s for s in manifest["stages"] if s["name"] == "compose")
++    assert "lemo_sound_design" in compose["required_tools"]
++    assert "lemo_sound_design" in compose["tools_available"]
++    assert any("sound" in item.lower() for item in compose["review_focus"])
++    assert any("sound" in item.lower() for item in compose["success_criteria"])
++
++
++def test_compose_director_documents_master_and_sfx():
++    text = read("skills/pipelines/lemo/compose-director.md")
++    for token in (
++        "visual-master.mp4", "lemo_sound_design",
++        "lemo/sound-design.json", "renders/final.mp4", "listen",
++    ):
++        assert token in text
++
++
++def test_idea_director_no_longer_promises_style_foley():
++    text = read("skills/pipelines/lemo/idea-director.md")
++    assert "post-render" in text
++    assert "or `foley` when the style ships effects" not in text
++
++
++def test_clip_director_does_not_treat_ev_as_sound_cues():
++    text = read("skills/pipelines/lemo/clip-director.md")
++    assert "not a sound-cue contract" in text
++
++
++def test_agent_guide_documents_standalone_sfx():
++    text = read("AGENT_GUIDE.md")
++    assert "lemo_sound_design" in text
++    assert "post-render" in text
++
++
++def test_bundled_sfx_docs_use_the_actual_inventory():
++    for rel in (
++        ".agents/skills/hyperframes-media/references/sfx.md",
++        ".agents/skills/hyperframes-media/SKILL.md",
++        ".agents/skills/hyperframes-media/scripts/audio.mjs",
++        ".agents/skills/hyperframes-media/scripts/lib/sfx.mjs",
++    ):
++        assert "21-file" not in read(rel)

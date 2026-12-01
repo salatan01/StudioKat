@@ -1,0 +1,248 @@
+# Review package: 6a02ad6..caa1c92
+
+## Commits
+caa1c92 fix(lemo): correct sound-design report docs and assert audio level
+
+## Files changed
+ AGENT_GUIDE.md                                 |  4 ----
+ skills/pipelines/lemo/compose-director.md      | 13 +++++++++---
+ tests/contracts/test_lemo_sound_design_docs.py | 19 +++++++++++++++++
+ tests/lemo/test_lemo_sound_design_tool.py      | 28 ++++++++++++++++++++++++++
+ 4 files changed, 57 insertions(+), 7 deletions(-)
+
+## Diff
+diff --git a/AGENT_GUIDE.md b/AGENT_GUIDE.md
+index e99d858..50aca33 100644
+--- a/AGENT_GUIDE.md
++++ b/AGENT_GUIDE.md
+@@ -1,20 +1,16 @@
+ # StudioKat - Agent Guide
+ 
+ Start here. This is the complete operating guide and agent contract for StudioKat.
+ 
+ For architecture, key files, and conventions see [`PROJECT_CONTEXT.md`](PROJECT_CONTEXT.md).
+ 
+-> **Active checkpoint (2026-11-27):** this checkout is paused mid-way through
+-> the Lemo free sound-design feature. Read [`CHECKPOINT.md`](CHECKPOINT.md)
+-> before any other work; it names the exact commit, task state, and next action.
+-
+ ## First Run — Environment Check
+ 
+ Before any production work, confirm the project dependencies are installed. The
+ Nix shell bootstraps and activates them on first entry, but a session opened
+ outside `nix develop`, or a partially-installed checkout, fails at preflight with
+ `ModuleNotFoundError`.
+ 
+ ```bash
+ test -x .venv/bin/python && .venv/bin/python -c "import requests, yaml" || make setup
+ make preflight
+diff --git a/skills/pipelines/lemo/compose-director.md b/skills/pipelines/lemo/compose-director.md
+index 33cfdd6..8305f82 100644
+--- a/skills/pipelines/lemo/compose-director.md
++++ b/skills/pipelines/lemo/compose-director.md
+@@ -120,22 +120,24 @@ Example:
+ 
+ ### Step 6. Run the sound design
+ 
+ ```
+ .venv/bin/python -c "from tools.video.lemo_sound_design import LemoSoundDesign; \
+   print(LemoSoundDesign().execute({'operation':'apply','project_id':'<id>','clip_id':'<clip_id>'}).data)"
+ ```
+ 
+ Confirm `status` is `mixed`, `silent_no_match`, or `disabled`. The video is
+ copied from the master and audio is muxed in; the final is
+-`projects/<id>/renders/final.mp4` (and `mix_path` / `final_path` in the result
+-points at it).
++`projects/<id>/renders/final.mp4`, and `final_path` points at it. `mix_path` is
++the intermediate SFX WAV (`projects/<id>/assets/audio/<clip_id>-sfx.wav`), and
++is `null` for a silent copy (`silent_no_match` / `disabled`) — never present the
++WAV as the final.
+ 
+ ### Step 7. Listen
+ 
+ **Listen** to the final with
+ `ffplay -nodisp -autoexit projects/<id>/renders/final.mp4` if a playback device
+ exists. The final's video stream is copied from the master, so the master frames
+ you inspected are the final frames; still probe the final to confirm dimensions,
+ FPS, duration, and audio. If no playback device exists, record that limitation in
+ `final_review.checks.audio_spotcheck.issues` — an ffprobe audio stream alone is
+ not a listening review.
+@@ -163,21 +165,26 @@ cues, manifest hash, mix path, final probe):
+   ],
+   "metadata": {
+     "lemo_qa": { "style_id": "<id>", "clip_id": "<clip_id>",
+       "duration_seconds": 6, "resolution": "1920x1080", "fps": 24,
+       "contact_sheet": "projects/<id>/review/<clip_id>-contact.png",
+       "frames": ["<frame 1>", "<frame 2>", "<frame 3>", "<frame 4>"],
+       "probe": { "streams": ["..."] },
+       "output_path": "projects/<id>/renders/visual-master.mp4" },
+     "sound_design": { "status": "mixed",
+       "cue_plan_path": "projects/<id>/lemo/sound-design.json",
+-      "cues": ["whoosh-short"],
++      "cues": [
++        { "catalog_key": "whoosh-short",
++          "path": ".agents/skills/hyperframes-media/assets/sfx/whoosh-short.mp3",
++          "start_seconds": 0.4, "end_seconds": 0.97,
++          "volume": 0.2, "rationale": "title snaps into place" }
++      ],
+       "manifest_sha256": "<64-hex>",
+       "mix_path": "projects/<id>/assets/audio/<clip_id>-sfx.wav",
+       "probe": { "streams": ["..."] } }
+   }
+ }
+ ```
+ 
+ `final_review.output_path` is the **final**; `checks.technical_probe.has_audio`
+ is `true` only when the final is mixed (false for `silent_no_match` / `disabled`);
+ `checks.audio_spotcheck` uses the existing fields honestly —
+diff --git a/tests/contracts/test_lemo_sound_design_docs.py b/tests/contracts/test_lemo_sound_design_docs.py
+index f567dee..4796c8b 100644
+--- a/tests/contracts/test_lemo_sound_design_docs.py
++++ b/tests/contracts/test_lemo_sound_design_docs.py
+@@ -20,20 +20,39 @@ def test_lemo_compose_stage_requires_sound_design():
+ 
+ def test_compose_director_documents_master_and_sfx():
+     text = read("skills/pipelines/lemo/compose-director.md")
+     for token in (
+         "visual-master.mp4", "lemo_sound_design",
+         "lemo/sound-design.json", "renders/final.mp4", "listen",
+     ):
+         assert token in text
+ 
+ 
++def test_compose_director_separates_final_path_from_mix_path():
++    text = read("skills/pipelines/lemo/compose-director.md")
++    assert "final_path" in text
++    assert "mix_path" in text
++    # mix_path must be described as the intermediate SFX WAV, never as the
++    # deliverable; the final is renders/final.mp4 and final_path points at it.
++    assert "mix_path` / `final_path` in the result point" not in text
++    assert "intermediate" in text
++    assert "null" in text
++
++
++def test_compose_director_sound_design_cues_are_objects():
++    text = read("skills/pipelines/lemo/compose-director.md")
++    # metadata.sound_design.cues is the tool's _cue_summary shape: cue objects,
++    # not bare catalog-key strings.
++    assert '"cues": ["whoosh-short"]' not in text
++    assert "catalog_key" in text
++
++
+ def test_idea_director_no_longer_promises_style_foley():
+     text = read("skills/pipelines/lemo/idea-director.md")
+     assert "post-render" in text
+     assert "or `foley` when the style ships effects" not in text
+ 
+ 
+ def test_clip_director_does_not_treat_ev_as_sound_cues():
+     text = read("skills/pipelines/lemo/clip-director.md")
+     assert "not a sound-cue contract" in text
+ 
+diff --git a/tests/lemo/test_lemo_sound_design_tool.py b/tests/lemo/test_lemo_sound_design_tool.py
+index 181b920..fd99a3b 100644
+--- a/tests/lemo/test_lemo_sound_design_tool.py
++++ b/tests/lemo/test_lemo_sound_design_tool.py
+@@ -1,11 +1,12 @@
+ import json
++import re
+ import subprocess
+ from pathlib import Path
+ 
+ import pytest
+ 
+ from tools.audio.audio_mixer import AudioMixer
+ from tools.video.lemo.sound_design import manifest_sha256
+ from tools.video.lemo_sound_design import LemoSoundDesign
+ 
+ CANONICAL_MANIFEST = ".agents/skills/hyperframes-media/assets/sfx/manifest.json"
+@@ -38,20 +39,35 @@ def probe(path):
+          "-show_format", "-show_streams", str(path)],
+         check=True, capture_output=True, text=True,
+     ).stdout
+     return json.loads(out)
+ 
+ 
+ def streams(path, kind):
+     return [s for s in probe(path)["streams"] if s.get("codec_type") == kind]
+ 
+ 
++def volumedetect(path, *, start, duration):
++    """Return the mean/max dBFS of one audio window, parsed from volumedetect."""
++    proc = subprocess.run(
++        ["ffmpeg", "-hide_banner", "-ss", str(start), "-t", str(duration),
++         "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
++        check=True, capture_output=True, text=True,
++    )
++    levels = {}
++    for name in ("mean_volume", "max_volume"):
++        match = re.search(rf"{name}:\s*(-?[\d.]+) dB", proc.stderr)
++        assert match, f"volumedetect reported no {name}: {proc.stderr}"
++        levels[name] = float(match.group(1))
++    return levels
++
++
+ @pytest.fixture
+ def project(tmp_path, monkeypatch):
+     monkeypatch.setattr("tools.video.lemo_sound_design.PROJECTS_ROOT", tmp_path)
+     root = tmp_path / "demo"
+     clip_dir = root / "lemo/clips/clip-01"
+     clip_dir.mkdir(parents=True)
+     (root / "renders").mkdir()
+     (clip_dir / "clip.json").write_text(json.dumps({
+         "clip_id": "clip-01", "style_id": "swiss-motion",
+         "subject": "A tide timetable", "one_idea": "Tides repeat",
+@@ -180,20 +196,28 @@ def test_selected_cue_mixes_and_muxes_audio(project):
+     final = project / "renders/final.mp4"
+     master = project / "renders/visual-master.mp4"
+     assert streams(final, "audio")[0]["codec_name"] == "aac"
+     assert streams(final, "video")[0]["codec_name"] == "h264"
+     assert streams(final, "video")[0]["width"] == 320
+     assert streams(final, "video")[0]["height"] == 180
+     assert streams(final, "video")[0]["avg_frame_rate"] == "24/1"
+     assert float(probe(final)["format"]["duration"]) <= (
+         float(probe(master)["format"]["duration"]) + 0.05
+     )
++    # The AAC stream existing is not enough: decode it and require that the cue
++    # window carries signal while the pre-cue window is silent, so a silent mix
++    # or a dropped volume fails. whoosh-short starts at 0.5 s at volume 0.2.
++    pre_cue = volumedetect(final, start=0.0, duration=0.5)
++    cue = volumedetect(final, start=0.5, duration=0.5)
++    assert pre_cue["max_volume"] < -60.0, pre_cue
++    assert cue["mean_volume"] > -45.0, cue
++    assert cue["max_volume"] > -25.0, cue
+     assert Path(result.data["mix_path"]).is_file()
+ 
+ 
+ def test_long_cue_is_trimmed_to_master_duration(project):
+     write_plan(project, cues=[{
+         "catalog_key": "riser", "start_seconds": 0.0,
+         "volume": 0.1, "rationale": "opening lift",
+     }], status="selected", reason="one long riser")
+     result = run(project)
+     assert result.success, result.error
+@@ -252,20 +276,24 @@ def test_mix_request_disables_normalization_and_ducking(project, monkeypatch):
+     cues = [{
+         "path": project / "renders/visual-master.mp4",
+         "start_seconds": 0.5, "volume": 0.2,
+     }]
+     tool._mix(cues, 2.0, project / "assets/audio/clip-01-sfx.wav")
+     assert captured["normalize"] is False
+     assert captured["ducking"] == {"enabled": False}
+     assert captured["target_duration"] == 2.0
+     assert captured["tracks"][0]["role"] == "sfx"
+     assert captured["tracks"][0]["start_seconds"] == 0.5
++    assert captured["tracks"][0]["path"] == str(
++        project / "renders/visual-master.mp4"
++    )
++    assert captured["tracks"][0]["volume"] == 0.2
+ 
+ 
+ def test_sound_design_modules_do_not_import_network_or_paid_clients():
+     root = Path(__file__).resolve().parents[2]
+     sources = [
+         (root / "tools/video/lemo/sound_design.py").read_text(encoding="utf-8"),
+         (root / "tools/video/lemo_sound_design.py").read_text(encoding="utf-8"),
+     ]
+     for source in sources:
+         for token in (

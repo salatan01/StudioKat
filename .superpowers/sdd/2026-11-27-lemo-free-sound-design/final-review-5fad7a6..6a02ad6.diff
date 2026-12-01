@@ -1,0 +1,2152 @@
+=== FINAL REVIEW PACKAGE — Lemo free sound-design ===
+Base: 5fad7a6   Head: 6a02ad6
+Scope: PRODUCT changes only. This range also contains process-file commits (e8c3293, 3fc81ca, f5770bd) that force-added the git-ignored docs/superpowers plans/specs and .superpowers SDD workspaces; those, plus CHECKPOINT.md and chore ledger commits (c4bedb4, 21d83c2, and plan-doc acceptance fix 6a02ad6), are process bookkeeping and EXCLUDED from this diff. Requirements live in the plan/spec paths given in the dispatch.
+
+=== COMMITS IN RANGE ===
+6a02ad6 docs(lemo): make the plan example parseable for the contract scan
+21d83c2 chore: record task 4 completion and acceptance ruling
+5048edd docs(lemo): document bundled post-render SFX in compose
+c4bedb4 chore: record task 3 fix round and completion
+8175bf7 fix(lemo): complete the sound-design result contract
+f5770bd docs: correct handoff git state and note regenerable artifacts
+3fc81ca chore: preserve all superpowers workspaces for handoff
+e8c3293 chore: checkpoint lemo sound-design work for handoff
+e5e0408 feat(lemo): mix bundled SFX into the final clip
+cddb97e feat(lemo): add the silent delivery path for lemo_sound_design
+89ee707 feat(lemo): add a local sound-design cue plan and resolver
+
+=== STAT (product paths) ===
+ .agents/skills/hyperframes-media/SKILL.md          |   4 +-
+ .agents/skills/hyperframes-media/references/sfx.md |   8 +-
+ .agents/skills/hyperframes-media/scripts/audio.mjs |   2 +-
+ .../skills/hyperframes-media/scripts/lib/sfx.mjs   |   2 +-
+ AGENT_GUIDE.md                                     |  11 +-
+ pipeline_defs/lemo.yaml                            |   6 +-
+ schemas/lemo/sound_design.schema.json              |  55 ++
+ skills/pipelines/lemo/clip-director.md             |  12 +-
+ skills/pipelines/lemo/compose-director.md          | 148 +++++-
+ skills/pipelines/lemo/idea-director.md             |   7 +-
+ tests/contracts/test_lemo_sound_design_docs.py     |  54 ++
+ tests/lemo/test_lemo_sound_design_tool.py          | 275 ++++++++++
+ tests/lemo/test_sound_design_plan.py               | 224 ++++++++
+ tools/video/lemo/sound_design.py                   | 292 ++++++++++
+ tools/video/lemo_sound_design.py                   | 590 +++++++++++++++++++++
+ 15 files changed, 1650 insertions(+), 40 deletions(-)
+
+=== DIFF (product paths, -U10) ===
+diff --git a/.agents/skills/hyperframes-media/SKILL.md b/.agents/skills/hyperframes-media/SKILL.md
+index 33d77eb..7fb4971 100644
+--- a/.agents/skills/hyperframes-media/SKILL.md
++++ b/.agents/skills/hyperframes-media/SKILL.md
+@@ -15,21 +15,21 @@ Workflows do NOT hand-roll audio or vendor a copy. There is one engine — **`sc
+ # <MEDIA_DIR> = this skill's directory
+ node <MEDIA_DIR>/scripts/audio.mjs --request ./audio_request.json --hyperframes . --out ./audio_meta.json
+ ```
+ 
+ All three capabilities degrade on **ONE switch** — whether a HeyGen credential is present (resolved from `$HEYGEN_API_KEY` / `$HYPERFRAMES_API_KEY` / `~/.heygen`, **not** the CLI):
+ 
+ | Capability | HeyGen credential present                          | absent                                               |
+ | ---------- | -------------------------------------------------- | ---------------------------------------------------- |
+ | TTS        | HeyGen Starfish REST (native word timestamps)      | → ElevenLabs → Kokoro (chain `transcribe` for words) |
+ | BGM        | HeyGen music **retrieval**                         | Lyria → MusicGen local **generation** (detached)     |
+-| SFX        | HeyGen sound-effects **retrieval** (min_score 0.4) | bundled 21-file library (`assets/sfx/`)              |
++| SFX        | HeyGen sound-effects **retrieval** (min_score 0.4) | bundled 19-file library (`assets/sfx/`)              |
+ 
+ - **Request** (`audio_request.json`): `{ provider?, lang?, speed?, lines: [{ id, text, sfx?: [names] }], bgm: { mode?, query?, prompt? } }`. `id` joins each line back to the caller's model (a frame number, a scene id, …). `bgm.mode` = `retrieve | generate | none`; omit for auto (retrieve when credentialed, else generate). An **explicit** `retrieve` is strict — it skips rather than starting a detached generate (for callers with no `wait-bgm` step).
+ - **Output** (`audio_meta.json`, id-keyed): `{ tts_provider, voice_id, bgm, bgm_pending, …, voices: [{ id, path, duration_s, words }], sfx: [{ id, name, file, source, offset_s, duration_s, volume }], total_duration_s }`.
+ - `--only tts,bgm,sfx` runs a subset and **merges** into an existing `--out` (e.g. TTS+BGM early, SFX once cues exist).
+ - BGM generate is spawned **detached** (`bgm_pending: true`) — run `scripts/wait-bgm.mjs` before assembling.
+ - `scripts/heygen-tts.mjs` is a single-shot CLI over the same code (one text → wav + words) for when you just need HeyGen TTS without a request file.
+ 
+ Full flag list + the `audio_meta.json` schema live in the header of `scripts/audio.mjs`. The references below cover the provider details and edge cases behind each capability.
+ 
+ ## Preflight — show sign-in status before any audio
+@@ -57,21 +57,21 @@ Credential resolution, full key priority, and the local-dependency list are in `
+ | 2     | ElevenLabs                    | `$ELEVENLABS_API_KEY` set                    | No — chain `transcribe` after                                    |
+ | 3     | Kokoro-82M (local, 54 voices) | always (no key required)                     | No — chain `transcribe` after                                    |
+ 
+ > The published `hyperframes tts` CLI is often the local-only build (its `--help` says "Kokoro-82M", no `--provider`/`--words`) and silently falls back to Kokoro even with `$HEYGEN_API_KEY` set. That is why the engine's HeyGen path is the self-contained `scripts/heygen-tts.mjs` (REST), NOT the CLI; the CLI is used only for the Kokoro path. See `references/tts.md`.
+ 
+ **BGM & SFX** — by default **retrieved** from the HeyGen audio library (`/v3/audio/sounds`), same credential as HeyGen TTS, with the no-credential fallback from the switch above:
+ 
+ | Asset | HeyGen `type`                   | Lands in                                                   | Fallback (no credential)                                   |
+ | ----- | ------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------- |
+ | BGM   | `music`                         | `assets/bgm/track.mp3` (retrieve) · `track.wav` (generate) | Lyria / MusicGen generation                                |
+-| SFX   | `sound_effects` (min_score 0.4) | `assets/sfx/<slug>.mp3`                                    | bundled 21-file library (`assets/sfx/*` + `manifest.json`) |
++| SFX   | `sound_effects` (min_score 0.4) | `assets/sfx/<slug>.mp3`                                    | bundled 19-file library (`assets/sfx/*` + `manifest.json`) |
+ 
+ See `references/bgm.md` and `references/sfx.md`.
+ 
+ ## Routing
+ 
+ | Task                                                                | Read                                         |
+ | ------------------------------------------------------------------- | -------------------------------------------- |
+ | The audio engine — request/meta schema, `--only`, the switch        | `scripts/audio.mjs` (header comment)         |
+ | `npx hyperframes tts` / `heygen-tts.mjs` — providers, voices, words | `references/tts.md`                          |
+ | BGM — HeyGen retrieval + local Lyria / MusicGen generation          | `references/bgm.md`                          |
+diff --git a/.agents/skills/hyperframes-media/references/sfx.md b/.agents/skills/hyperframes-media/references/sfx.md
+index 6df3268..6e4b33a 100644
+--- a/.agents/skills/hyperframes-media/references/sfx.md
++++ b/.agents/skills/hyperframes-media/references/sfx.md
+@@ -1,16 +1,16 @@
+ # Sound effects (SFX)
+ 
+ Named sound effects, produced by the shared audio engine (`scripts/audio.mjs` → `scripts/lib/sfx.mjs`). **Provider-gated** by the engine's one switch — whether a HeyGen credential is present, decided once (not per cue):
+ 
+ - **HeyGen credential present → retrieve every cue** from HeyGen's audio library (`/v3/audio/sounds`, `type=sound_effects`, `min_score=0.4`). Search-and-download, **not** generation. The bundled library is NOT consulted.
+-- **No credential → the bundled 21-file library** (`assets/sfx/` + `manifest.json`): match each cue name, copy the matched file into the project. Offline, deterministic, free.
++- **No credential → the bundled 19-file library** (`assets/sfx/` + `manifest.json`): match each cue name, copy the matched file into the project. Offline, deterministic, free.
+ 
+ There is no `npx hyperframes sfx` command. SFX is never generated — it is retrieved (online) or taken from the bundled library (offline).
+ 
+ ## Cues — request → meta
+ 
+ Each line names the effects it wants: `lines[].sfx: ["whoosh", "ui click"]`. The engine flattens these into cues, resolves them per the switch, dedupes identical `(id, name)` pairs (the same effect named twice downloads/copies once), and writes `audio_meta.sfx[]`:
+ 
+ ```jsonc
+ {
+   "id": "3",                       // joins the cue to the caller's model (frame / scene / segment)
+@@ -24,19 +24,19 @@ Each line names the effects it wants: `lines[].sfx: ["whoosh", "ui click"]`. The
+ ```
+ 
+ A cue that matches nothing is **skipped** (recorded as an anomaly); SFX never blocks a render.
+ 
+ ## HeyGen retrieval (credentialed)
+ 
+ `searchSounds(name, "sound_effects", { limit: 3, minScore: 0.4 })` → top hit → `assets/sfx/<slug>.mp3`. Results are ranked by `score` (each carries a presigned `audio_url`, `duration`, `description`). The floor is **0.4** because good SFX hits score ~0.5–0.67 — below the API's default `0.7`, which would silently drop most named cues (only whoosh/swoosh-family clears 0.7). `duration_s` comes from the result (else 1.0). Name effects concretely (`glass shatter`, not `dramatic sound`); a vague query returns a poor match.
+ 
+ ## Bundled library (no credential)
+ 
+-21 curated files in `assets/sfx/`, indexed by `manifest.json` — `{ file, duration, description }` per key (e.g. `whoosh`, `pop`, `click`, `chime`, `riser`, `impact-bass-1`, `glitch-1`, `typing`, …). A cue name resolves by **manifest key, file basename, or slug**, so `whoosh`, `whoosh.mp3`, or `"ui click"` (→ slug) all match. Matched files are copied into the project's `assets/sfx/`; `duration_s` comes from the manifest, so timing is known **offline** — e.g. `riser` is 10.03s, so trigger it at `climax − 10.03s`. The manifest's `description` field carries placement hints per effect; read `assets/sfx/manifest.json` for the full set and usage.
++19 curated files in `assets/sfx/`, indexed by `manifest.json` — `{ file, duration, description }` per key (e.g. `whoosh`, `pop`, `click`, `chime`, `riser`, `impact-bass-1`, `glitch-1`, `typing`, …). A cue name resolves by **manifest key, file basename, or slug**, so `whoosh`, `whoosh.mp3`, or `"ui click"` (→ slug) all match. Matched files are copied into the project's `assets/sfx/`; `duration_s` comes from the manifest, so timing is known **offline** — e.g. `riser` is 10.03s, so trigger it at `climax − 10.03s`. The manifest's `description` field carries placement hints per effect; read `assets/sfx/manifest.json` for the full set and usage.
+ 
+ ## Rules
+ 
+ - **Volume ~0.35.** SFX must sit under narration and BGM, not fight them.
+ - **No match → skip, don't fail.** A missing effect logs an anomaly and moves on; never a render blocker.
+-- **Retrieval (credentialed) or bundled library (offline) — never generation.** You search HeyGen by text, or match a name against the 21-file manifest.
++- **Retrieval (credentialed) or bundled library (offline) — never generation.** You search HeyGen by text, or match a name against the 19-file manifest.
+ - **One asset per distinct name.** Reuse across lines is deduped to a single download/copy, many cues.
+-- **The switch is global, not per cue.** With a credential, retrieval handles even the long tail (effects not in the 21); without one, only the 21 bundled names resolve.
++- **The switch is global, not per cue.** With a credential, retrieval handles even the long tail (effects not in the 19); without one, only the 19 bundled names resolve.
+diff --git a/.agents/skills/hyperframes-media/scripts/audio.mjs b/.agents/skills/hyperframes-media/scripts/audio.mjs
+index 0532a0c..9f42c80 100644
+--- a/.agents/skills/hyperframes-media/scripts/audio.mjs
++++ b/.agents/skills/hyperframes-media/scripts/audio.mjs
+@@ -4,21 +4,21 @@
+ // …). Workflows do NOT vendor a copy: they write a neutral `audio_request.json`
+ // (a tiny per-workflow adapter maps their storyboard/scenes into it) and call:
+ //
+ //   node <MEDIA_DIR>/scripts/audio.mjs --request ./audio_request.json --hyperframes . --out ./audio_meta.json
+ //
+ // The three capabilities degrade on ONE switch — whether HeyGen is configured
+ // (credential present, NOT the CLI). This mirrors the table in ../SKILL.md:
+ //
+ //   TTS : HeyGen REST → ElevenLabs → Kokoro (CLI)
+ //   BGM : HeyGen retrieve  → (no credential) Lyria/MusicGen generate
+-//   SFX : HeyGen retrieve  → (no credential) bundled 21-file library
++//   SFX : HeyGen retrieve  → (no credential) bundled 19-file library
+ //
+ // ── audio_request.json (input) ────────────────────────────────────────────────
+ //   {
+ //     "provider": "auto",          // auto|heygen|elevenlabs|kokoro (override: --provider)
+ //     "lang": "en", "speed": 1.0,
+ //     "lines": [                   // one TTS unit each; id joins back to the caller's model
+ //       { "id": "01", "text": "...", "sfx": ["whoosh", "ui click"] }
+ //     ],
+ //     "bgm": { "mode": "retrieve", // retrieve|generate|none (override: --bgm-mode / --no-bgm)
+ //              "query": "calm cinematic underscore",   // mood for retrieval
+diff --git a/.agents/skills/hyperframes-media/scripts/lib/sfx.mjs b/.agents/skills/hyperframes-media/scripts/lib/sfx.mjs
+index c3e33b2..d7d8834 100644
+--- a/.agents/skills/hyperframes-media/scripts/lib/sfx.mjs
++++ b/.agents/skills/hyperframes-media/scripts/lib/sfx.mjs
+@@ -1,18 +1,18 @@
+ // sfx.mjs — sound effects for the media audio engine. Provider-gated (NOT a
+ // per-cue merge): the decision is made once, by whether HeyGen is configured —
+ // mirroring how TTS and BGM degrade.
+ //
+ //   HeyGen credential present  →  retrieve EVERY cue from HeyGen's audio library
+ //        (/v3/audio/sounds, type=sound_effects, min_score=0.4). The bundled
+ //        library is NOT consulted.
+-//   HeyGen credential absent   →  resolve cues against the bundled 21-file
++//   HeyGen credential absent   →  resolve cues against the bundled 19-file
+ //        library (assets/sfx/manifest.json), copying matched files into the
+ //        project. Offline, deterministic, free.
+ //
+ // A cue that matches nothing is skipped (recorded as an anomaly); SFX never
+ // blocks a render. Every cue sits at volume ~0.35, under voice + BGM.
+ 
+ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { downloadTo, searchSounds } from "./heygen.mjs";
+ 
+diff --git a/AGENT_GUIDE.md b/AGENT_GUIDE.md
+index d81cd71..e99d858 100644
+--- a/AGENT_GUIDE.md
++++ b/AGENT_GUIDE.md
+@@ -1,16 +1,20 @@
+ # StudioKat - Agent Guide
+ 
+ Start here. This is the complete operating guide and agent contract for StudioKat.
+ 
+ For architecture, key files, and conventions see [`PROJECT_CONTEXT.md`](PROJECT_CONTEXT.md).
+ 
++> **Active checkpoint (2026-11-27):** this checkout is paused mid-way through
++> the Lemo free sound-design feature. Read [`CHECKPOINT.md`](CHECKPOINT.md)
++> before any other work; it names the exact commit, task state, and next action.
++
+ ## First Run — Environment Check
+ 
+ Before any production work, confirm the project dependencies are installed. The
+ Nix shell bootstraps and activates them on first entry, but a session opened
+ outside `nix develop`, or a partially-installed checkout, fails at preflight with
+ `ModuleNotFoundError`.
+ 
+ ```bash
+ test -x .venv/bin/python && .venv/bin/python -c "import requests, yaml" || make setup
+ make preflight
+@@ -332,23 +336,24 @@ vendored Lemo styles (Swiss Motion, Midcentury Toon, Dataviz, ...):
+ 
+ #### Lemo B-roll inside a host pipeline
+ 
+ The `editor` and `animated-explainer` pipelines may use a scene with `type: "broll"`
+ and a `lemo` block for a code-drawn cutaway. Render that scene with `lemo_render`,
+ record the MP4 as a `lemo_render` B-roll asset, and place that asset at the scene's
+ `start_seconds`/`end_seconds`. This does **not** change the host pipeline's
+ `edit_decisions.render_runtime` or route the host composition through Lemo; Lemo renders
+ the input clip, while the host keeps its own renderer.
+ 
+-Foley is not currently available: the vendored demos do not provide a standalone
+-procedural-foley-only module, so all styles accept `sound: "none"` only. Do not request or
+-label a clip as foley until a compatible style module is added and declared in its manifest.
++All fifteen styles keep `sound: "none"` and a silent visual master. Standalone Lemo clips may
++use `lemo_sound_design` at compose to add bundled, local **post-render SFX** (modes `auto`,
++`quiet`, or `off`); this is not style foley, never uses paid or network generation, and
++host-pipeline Lemo B-roll stays silent with the host owning its audio.
+ 
+ ## Available Pipelines
+ 
+ | Pipeline | Best For | Stability |
+ |----------|----------|-----------|
+ | `animated-explainer` | Topic to fully generated explainer | production |
+ | `talking-head` | Footage-led speaker videos | beta |
+ | `screen-demo` | Screen recordings and walkthroughs | production |
+ | `clip-factory` | Many clips from one long source | beta |
+ | `podcast-repurpose` | Podcast highlights and derivatives | beta |
+diff --git a/pipeline_defs/lemo.yaml b/pipeline_defs/lemo.yaml
+index 70428c9..e83454e 100644
+--- a/pipeline_defs/lemo.yaml
++++ b/pipeline_defs/lemo.yaml
+@@ -32,21 +32,21 @@ stages:
+       - decision_log
+     required_tools:
+       - lemo_render
+     tools_available:
+       - lemo_render
+     checkpoint_required: true
+     human_approval_default: true
+     review_focus:
+       - Exactly one style is chosen from the curated fifteen; ambiguous requests asked one question
+       - The clip-not-film limit holds (cutaway 3-6 s, micro-explanation 8-20 s; never a film)
+-      - duration, aspect, sound and inputs are locked into the style_lock
++      - duration, aspect and inputs are locked into the style_lock; sound is "none" and post-render SFX is a compose concern
+       - style_lock.source carries brief_md, manifest and demo_dir paths
+       - decision_log records style_selection and the clip length mode
+     success_criteria:
+       - Schema-valid brief and style_lock artifacts
+       - style_lock.style_id is one of the fifteen lemo styles with engine "lemo"
+       - The 15-style menu and the one-idea subject were played back to the user before approval
+ 
+   - name: clip
+     skill: pipelines/lemo/clip-director
+     required_artifacts_in:
+@@ -71,26 +71,30 @@ stages:
+ 
+   - name: compose
+     skill: pipelines/lemo/compose-director
+     required_artifacts_in:
+       - lemo_clip
+     produces:
+       - render_report
+       - final_review
+     required_tools:
+       - lemo_render
++      - lemo_sound_design
+       - visual_qa
+     tools_available:
+       - lemo_render
++      - lemo_sound_design
+       - visual_qa
+     checkpoint_required: true
+     human_approval_default: false
+     review_focus:
+       - final.mp4 exists and plays; duration matches the locked clip length
+       - Contact sheet read in full; four full-size frames inspected
+       - render_report.metadata.lemo_qa names the contact sheet, inspected frames, probe and output
++      - bundled local SFX only; sound cue plan present; final audio reviewed or its absence documented
+       - final_review promise_preservation.render_runtime_used == "lemo"
+     success_criteria:
+       - Schema-valid render_report with metadata.lemo_qa
+       - Schema-valid final_review; render_runtime_used == "lemo"
+       - Output is projects/<id>/renders/final.mp4 and the ffprobe passes
++      - final.mp4 has the intended sound/audio or a documented silent_no_match/disabled result
+       - Contact sheet and at least four full-size frames exist under review/
+diff --git a/schemas/lemo/sound_design.schema.json b/schemas/lemo/sound_design.schema.json
+new file mode 100644
+index 0000000..891be08
+--- /dev/null
++++ b/schemas/lemo/sound_design.schema.json
+@@ -0,0 +1,55 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "$id": "studiokat/lemo/sound_design",
++  "title": "Lemo Sound Design Plan",
++  "type": "object",
++  "additionalProperties": false,
++  "required": [
++    "version", "clip_id", "mode", "duration_seconds",
++    "master_path", "output_path", "library", "cues", "selection"
++  ],
++  "properties": {
++    "version": { "type": "string", "const": "1.0" },
++    "clip_id": { "type": "string", "minLength": 1 },
++    "mode": { "type": "string", "enum": ["auto", "quiet", "off"] },
++    "duration_seconds": { "type": "number", "exclusiveMinimum": 0 },
++    "master_path": { "type": "string", "minLength": 1 },
++    "output_path": { "type": "string", "minLength": 1 },
++    "library": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["manifest", "sha256"],
++      "properties": {
++        "manifest": { "type": "string", "minLength": 1 },
++        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
++      }
++    },
++    "cues": {
++      "type": "array",
++      "maxItems": 3,
++      "items": {
++        "type": "object",
++        "additionalProperties": false,
++        "required": ["catalog_key", "start_seconds", "volume", "rationale"],
++        "properties": {
++          "catalog_key": { "type": "string", "minLength": 1 },
++          "start_seconds": { "type": "number", "minimum": 0 },
++          "volume": { "type": "number", "minimum": 0, "maximum": 0.25 },
++          "rationale": { "type": "string", "minLength": 1 }
++        }
++      }
++    },
++    "selection": {
++      "type": "object",
++      "additionalProperties": false,
++      "required": ["status", "reason"],
++      "properties": {
++        "status": {
++          "type": "string",
++          "enum": ["selected", "silent_no_match", "disabled"]
++        },
++        "reason": { "type": "string", "minLength": 1 }
++      }
++    }
++  }
++}
+diff --git a/skills/pipelines/lemo/clip-director.md b/skills/pipelines/lemo/clip-director.md
+index dac2f71..089176f 100644
+--- a/skills/pipelines/lemo/clip-director.md
++++ b/skills/pipelines/lemo/clip-director.md
+@@ -25,25 +25,27 @@ then validate and render **stills** for approval.
+ ## The page contract
+ 
+ The page owns the frame and must expose, exactly:
+ 
+ - `window.DUR` — the clip length in seconds (a positive number, equal to
+   `clip.json.duration_seconds`).
+ - `window.render(t)` — draws the frame at second `t`. Pure and deterministic.
+ - `window.READY = true` — set **only after** `document.fonts.ready` (and any
+   images/JSON) resolve, so no frame is drawn with a fallback face.
+ 
+-Optional: `window.EV` (foley/narration events) and `window.TEXTS(t)` (readable
+-text boxes). Fonts come from the pinned OFL manifest under
+-`/assets/fonts/<path>` — the render server root is `library/`. A clip that lives
+-outside the library is mounted at `/@film/`, and engine imports stay absolute
+-from the library root (`/core/...`, `/styles/<id>/demo/...`).
++Optional: `window.EV` (style-specific events) and `window.TEXTS(t)` (readable
++text boxes). `window.EV` is **not a sound-cue contract** — the clip's sound
++design is chosen from the rendered visual beats at compose, not from these
++events. Fonts come from the pinned OFL manifest under `/assets/fonts/<path>` —
++the render server root is `library/`. A clip that lives outside the library is
++mounted at `/@film/`, and engine imports stay absolute from the library root
++(`/core/...`, `/styles/<id>/demo/...`).
+ 
+ ## Process
+ 
+ ### Step 1. Seed the workspace
+ 
+ ```
+ .venv/bin/python -c "from tools.video.lemo_render import LemoRender; \
+   print(LemoRender().execute({'operation':'new','project_id':'<id>','clip_id':'<clip_id>',\
+   'style_id':'<style>','duration_seconds':6,'aspect':'16:9'}).data)"
+ ```
+diff --git a/skills/pipelines/lemo/compose-director.md b/skills/pipelines/lemo/compose-director.md
+index 20eed02..33cfdd6 100644
+--- a/skills/pipelines/lemo/compose-director.md
++++ b/skills/pipelines/lemo/compose-director.md
+@@ -1,111 +1,217 @@
+ # Compose Director — Lemo Pipeline
+ 
+ ## When To Use
+ 
+-Final stage of `lemo`, after the `lemo_clip` checkpoint is approved. You render
+-the clip to `projects/<id>/renders/final.mp4`, inspect it, and write the
+-`render_report` and `final_review`.
++Final stage of `lemo`, after the `lemo_clip` checkpoint is approved. You render the
++clip to a **silent visual master**, add the bundled post-render SFX, inspect the
++result, and write the `render_report` and `final_review`.
+ 
+ ## Hard Rules
+ 
+ - **`lemo_render` is the only runtime.** The clip is rendered by the vendored
+   Lemo engine; `render_runtime` is `lemo`. Remotion, HyperFrames and FFmpeg are
+   not substitutes — `video_compose` rejects `lemo` work, and a runtime swap is a
+   contract violation.
++- **The master is silent.** `clip.json.sound` stays `"none"` and the visual
++  master (`renders/visual-master.mp4`) must have no audio. Accents are added
++  post-render by `lemo_sound_design` onto a copy; the tool never re-encodes video.
+ - **Inspect the real output.** A render is not done until you have read the
+   contact sheet and four full-size frames and probed the file. Do not present a
+   clip you have not looked at.
+ - **Deterministic render.** Re-running the same clip must produce the same
+   frames; do not introduce a clock or randomness at compose time.
++- **SFX is bundled and local.** Cue only from the visible beats and the bundled
++  `.agents/skills/hyperframes-media/assets/sfx/manifest.json`. Never generate
++  audio over the network, and never ask the user to pick individual effects.
+ 
+ ## Process
+ 
+-### Step 1. Render the MP4
++### Step 1. Render the visual master
++
++Render the silent master to a stable path, not the final:
+ 
+ ```
+ .venv/bin/python -c "from tools.video.lemo_render import LemoRender; \
+   print(LemoRender().execute({'operation':'render','project_id':'<id>','clip_id':'<clip_id>',\
+-  'output_path':'renders/final.mp4'}).data)"
++  'output_path':'renders/visual-master.mp4'}).data)"
+ ```
+ 
+ Run it inside the Nix shell (`nix develop -c bash -lc '<cmd>'`) — Node and
+ Chromium come from there. For a long clip, `render_start` returns a `job_id`; poll
+ `job_status` (and `job_cancel` to stop). `render` runs `ffprobe` and asserts an
+ H.264 stream, `yuv420p`/`yuvj420p`, the locked size/fps, duration within one
+ frame, and no audio when `sound == "none"`.
+ 
+ ### Step 2. Build the review evidence
+ 
+ `stills` writes the frames and the labelled **contact** sheet under
+-`projects/<id>/review/<clip_id>/`. Then run `report` to assemble the QA block:
++`projects/<id>/review/<clip_id>/`. Then run `report` **with
++`output_path: 'renders/visual-master.mp4'`** so `lemo_qa` describes the silent
++master:
+ 
+ ```
+ .venv/bin/python -c "from tools.video.lemo_render import LemoRender; \
+-  print(LemoRender().execute({'operation':'report','project_id':'<id>','clip_id':'<clip_id>'}).data)"
++  print(LemoRender().execute({'operation':'report','project_id':'<id>','clip_id':'<clip_id>',\
++  'output_path':'renders/visual-master.mp4'}).data)"
+ ```
+ 
+ `report` returns `lemo_qa` with `style_id`, `clip_id`, `duration_seconds`,
+ `resolution`, `fps`, `contact_sheet`, `frames` (at least four), `probe` and
+-`output_path`.
++`output_path` (the master). Passing `output_path` explicitly is required:
++`report` defaults to `renders/final.mp4`, which does not exist yet.
+ 
+ ### Step 3. Inspect
+ 
+ Read the **contact** sheet in full, then open **four** full-size frames — an
+ opening, a middle and a late frame plus the peak beat. Confirm each of the
+ following and record an issue for any that fails:
+ 
+ - `ffprobe`: container valid, duration matches the locked clip length, size and
+-  fps match, audio present only when the clip is not silent, no black frames.
++  fps match, no audio (the master is silent), no black frames.
+ - The frame is not blank; text is readable; the style reads as intended.
+ - The composition is the user's subject, not the demo's.
+ 
+-### Step 4. Write `render_report` + `final_review` (canonical)
++### Step 4. Choose 0–3 cues
++
++Read `.agents/skills/hyperframes-media/assets/sfx/manifest.json` and match its
++effect **descriptions** to the visible beats in the frames you just inspected.
++`window.EV` is **not a sound-cue contract** — it never authorized a cue and a
++missing/extra `EV` entry is not evidence for or against an accent. Choose from
++the picture:
++
++- Prefer **one to three distinct accents**; zero is fine for a graphic that needs
++  no sound.
++- Never add a cue for an action that is not on screen.
++- Default mode is `auto`; use `quiet` for a subtle brief and `off` when the user
++  asked for silence. Do not ask the user to choose individual effects.
++- The catalog key plus the manifest hash pins the exact source file; the tool
++  result records the resolved path.
++
++### Step 5. Write the cue plan
++
++Write `projects/<id>/lemo/sound-design.json` with the schema's fields
++(`schemas/lemo/sound_design.schema.json`). Compute the manifest hash first:
++
++```
++.venv/bin/python -c "from tools.video.lemo.sound_design import manifest_sha256; print(manifest_sha256())"
++```
++
++Example:
++
++```json
++{
++  "version": "1.0",
++  "clip_id": "<clip_id>",
++  "mode": "auto",
++  "duration_seconds": 6,
++  "master_path": "renders/visual-master.mp4",
++  "output_path": "renders/final.mp4",
++  "library": {
++    "manifest": ".agents/skills/hyperframes-media/assets/sfx/manifest.json",
++    "sha256": "<64-hex>"
++  },
++  "cues": [
++    { "catalog_key": "whoosh-short", "start_seconds": 0.4,
++      "volume": 0.2, "rationale": "title snaps into place" }
++  ],
++  "selection": { "status": "selected", "reason": "one accent on the title" }
++}
++```
++
++### Step 6. Run the sound design
+ 
+-`render_report` carries the output and the QA block under `metadata.lemo_qa`:
++```
++.venv/bin/python -c "from tools.video.lemo_sound_design import LemoSoundDesign; \
++  print(LemoSoundDesign().execute({'operation':'apply','project_id':'<id>','clip_id':'<clip_id>'}).data)"
++```
++
++Confirm `status` is `mixed`, `silent_no_match`, or `disabled`. The video is
++copied from the master and audio is muxed in; the final is
++`projects/<id>/renders/final.mp4` (and `mix_path` / `final_path` in the result
++points at it).
++
++### Step 7. Listen
++
++**Listen** to the final with
++`ffplay -nodisp -autoexit projects/<id>/renders/final.mp4` if a playback device
++exists. The final's video stream is copied from the master, so the master frames
++you inspected are the final frames; still probe the final to confirm dimensions,
++FPS, duration, and audio. If no playback device exists, record that limitation in
++`final_review.checks.audio_spotcheck.issues` — an ffprobe audio stream alone is
++not a listening review.
++
++### Step 8. Write `render_report` + `final_review` (canonical)
++
++`render_report.outputs` is the **final** MP4, with `audio_codec: "aac"` when
++mixed and no `audio_codec` for a silent copy. `verification_notes` names both
++probes (master and final). `metadata.lemo_qa` is the master QA block from
++`report`; `metadata.sound_design` is the tool result (status, cue plan path,
++cues, manifest hash, mix path, final probe):
+ 
+ ```json
+ {
+   "version": "1.0",
+   "outputs": [
+     { "path": "projects/<id>/renders/final.mp4", "format": "mp4", "codec": "h264",
++      "audio_codec": "aac",
+       "resolution": "1920x1080", "fps": 24, "duration_seconds": 6,
+       "file_size_bytes": 12345 }
+   ],
+-  "verification_notes": ["ffprobe: h264 yuv420p 1920x1080 24fps 6.0s, no audio"],
+-  "metadata": { "lemo_qa": { "style_id": "<id>", "clip_id": "<clip_id>",
+-    "duration_seconds": 6, "resolution": "1920x1080", "fps": 24,
+-    "contact_sheet": "projects/<id>/review/<clip_id>-contact.png",
+-    "frames": ["<frame 1>", "<frame 2>", "<frame 3>", "<frame 4>"],
+-    "probe": { "streams": ["..."] }, "output_path": "projects/<id>/renders/final.mp4" } }
++  "verification_notes": [
++    "master ffprobe: h264 yuv420p 1920x1080 24fps 6.0s, no audio",
++    "final ffprobe: h264 + aac 1920x1080 24fps 6.0s"
++  ],
++  "metadata": {
++    "lemo_qa": { "style_id": "<id>", "clip_id": "<clip_id>",
++      "duration_seconds": 6, "resolution": "1920x1080", "fps": 24,
++      "contact_sheet": "projects/<id>/review/<clip_id>-contact.png",
++      "frames": ["<frame 1>", "<frame 2>", "<frame 3>", "<frame 4>"],
++      "probe": { "streams": ["..."] },
++      "output_path": "projects/<id>/renders/visual-master.mp4" },
++    "sound_design": { "status": "mixed",
++      "cue_plan_path": "projects/<id>/lemo/sound-design.json",
++      "cues": ["whoosh-short"],
++      "manifest_sha256": "<64-hex>",
++      "mix_path": "projects/<id>/assets/audio/<clip_id>-sfx.wav",
++      "probe": { "streams": ["..."] } }
++  }
+ }
+ ```
+ 
+-`final_review` records the self-review; `checks.promise_preservation.render_runtime_used`
++`final_review.output_path` is the **final**; `checks.technical_probe.has_audio`
++is `true` only when the final is mixed (false for `silent_no_match` / `disabled`);
++`checks.audio_spotcheck` uses the existing fields honestly —
++`narration_present: false`, `music_present: false`, `unexpected_silence` only for
++an unexpected gap, `clipping_detected` from the listen, and `mix_intelligible`
++only if you actually listened. Put intentional-silence reasons or listening
++limitations in `audio_spotcheck.issues`. `checks.promise_preservation.render_runtime_used`
+ must be `"lemo"`, and `checks.visual_spotcheck.frames_sampled` must be at least 4
+ with the inspected `frame_paths`:
+ 
+ ```json
+ {
+   "version": "1.0",
+   "output_path": "projects/<id>/renders/final.mp4",
+   "status": "pass",
+   "checks": {
+     "technical_probe": { "valid_container": true, "duration_seconds": 6,
+-      "resolution": "1920x1080", "fps": 24, "has_audio": false, "codec": "h264" },
++      "resolution": "1920x1080", "fps": 24, "has_audio": true, "codec": "h264" },
+     "visual_spotcheck": { "frames_sampled": 4, "frame_paths": ["...", "..."],
+       "black_frames_detected": false, "unreadable_text": false },
+-    "audio_spotcheck": { "narration_present": false, "unexpected_silence": false },
++    "audio_spotcheck": { "narration_present": false, "music_present": false,
++      "unexpected_silence": false, "clipping_detected": false,
++      "mix_intelligible": true, "issues": [] },
+     "promise_preservation": { "delivery_promise_honored": true,
+       "render_runtime_used": "lemo", "runtime_swap_detected": false },
+     "subtitle_check": { "subtitles_expected": false, "subtitles_present": false }
+   },
+   "recommended_action": "present_to_user"
+ }
+ ```
+ 
+-### Step 5. Submit
++### Step 9. Submit
+ 
+ Validate both artifacts against their schemas and write the checkpoint. `compose`
+ is **not** gated (`human_approval_default: false`) — proceed to present, unless a
+ review finding sets `final_review.status` to `revise` or `fail`, in which case
+ fix and re-render.
+diff --git a/skills/pipelines/lemo/idea-director.md b/skills/pipelines/lemo/idea-director.md
+index cde9e28..3ddff27 100644
+--- a/skills/pipelines/lemo/idea-director.md
++++ b/skills/pipelines/lemo/idea-director.md
+@@ -52,21 +52,24 @@ different style and say why.
+ ### Step 1. Resolve and confirm the style
+ 
+ Run the loader. On ambiguity, present the candidates and ask **one question**.
+ On a name match, play back the style contract in one line and continue.
+ 
+ ### Step 2. Lock length, aspect, sound and inputs
+ 
+ - **Mode/length:** cutaway (3–6 s) or micro-explanation (8–20 s). Use the style
+   manifest's window; its default is 6 s unless the manifest says otherwise.
+ - **Aspect:** the style manifest's `aspects` (16:9, 9:16, 1:1, 4:5, 3:4).
+-- **Sound:** `none` (silent graphic) or `foley` when the style ships effects.
++- **Sound:** `none` for every current style; the clip's visual master is silent.
++  Standalone delivery may add bundled **post-render SFX** at compose (the
++  `lemo_sound_design` step); this is not style foley and does not change
++  `clip.json.sound`.
+ - **Inputs:** the style manifest's `inputs`. Collect the real files/facts now.
+ 
+ ### Step 3. Build the `brief` artifact (canonical)
+ 
+ ```json
+ {
+   "version": "1.0",
+   "title": "<clip title>",
+   "hook": "<the one idea the clip must make legible>",
+   "key_points": ["<the beat(s) the clip shows>"],
+@@ -102,21 +105,21 @@ Read the style brief fully. Snapshot its identity and format:
+     "brief_md": ".agents/skills/lemo/briefs/<id>.md",
+     "manifest": "styles/lemo/<id>.json",
+     "demo_dir": ".agents/skills/lemo/library/styles/<id>/demo"
+   },
+   "format": {
+     "aspect": "<one of the manifest aspects>",
+     "resolution": "<16:9 -> 1920x1080, 9:16 -> 1080x1920, 1:1 -> 1080x1080, 4:5 -> 1080x1350, 3:4 -> 1080x1440>",
+     "fps": "<from the manifest>",
+     "duration_seconds": [6, 6]
+   },
+-  "sound": "<none | foley>",
++  "sound": "none",
+   "inputs": ["<names the style requires>"],
+   "confirmed_by_user": false,
+   "resolution_note": "<canonical-name match | alias match | explicit user choice>"
+ }
+ ```
+ 
+ `format.duration_seconds` is `[min, max]` and must equal the manifest's window.
+ The clip's own length lives in `lemo_clip.duration_seconds`, not here.
+ 
+ ### Step 5. Log the decisions (`decision_log`, append-only)
+diff --git a/tests/contracts/test_lemo_sound_design_docs.py b/tests/contracts/test_lemo_sound_design_docs.py
+new file mode 100644
+index 0000000..f567dee
+--- /dev/null
++++ b/tests/contracts/test_lemo_sound_design_docs.py
+@@ -0,0 +1,54 @@
++from pathlib import Path
++
++import yaml
++
++REPO_ROOT = Path(__file__).resolve().parents[2]
++
++
++def read(rel):
++    return (REPO_ROOT / rel).read_text(encoding="utf-8")
++
++
++def test_lemo_compose_stage_requires_sound_design():
++    manifest = yaml.safe_load(read("pipeline_defs/lemo.yaml"))
++    compose = next(s for s in manifest["stages"] if s["name"] == "compose")
++    assert "lemo_sound_design" in compose["required_tools"]
++    assert "lemo_sound_design" in compose["tools_available"]
++    assert any("sound" in item.lower() for item in compose["review_focus"])
++    assert any("sound" in item.lower() for item in compose["success_criteria"])
++
++
++def test_compose_director_documents_master_and_sfx():
++    text = read("skills/pipelines/lemo/compose-director.md")
++    for token in (
++        "visual-master.mp4", "lemo_sound_design",
++        "lemo/sound-design.json", "renders/final.mp4", "listen",
++    ):
++        assert token in text
++
++
++def test_idea_director_no_longer_promises_style_foley():
++    text = read("skills/pipelines/lemo/idea-director.md")
++    assert "post-render" in text
++    assert "or `foley` when the style ships effects" not in text
++
++
++def test_clip_director_does_not_treat_ev_as_sound_cues():
++    text = read("skills/pipelines/lemo/clip-director.md")
++    assert "not a sound-cue contract" in text
++
++
++def test_agent_guide_documents_standalone_sfx():
++    text = read("AGENT_GUIDE.md")
++    assert "lemo_sound_design" in text
++    assert "post-render" in text
++
++
++def test_bundled_sfx_docs_use_the_actual_inventory():
++    for rel in (
++        ".agents/skills/hyperframes-media/references/sfx.md",
++        ".agents/skills/hyperframes-media/SKILL.md",
++        ".agents/skills/hyperframes-media/scripts/audio.mjs",
++        ".agents/skills/hyperframes-media/scripts/lib/sfx.mjs",
++    ):
++        assert "21-file" not in read(rel)
+diff --git a/tests/lemo/test_lemo_sound_design_tool.py b/tests/lemo/test_lemo_sound_design_tool.py
+new file mode 100644
+index 0000000..181b920
+--- /dev/null
++++ b/tests/lemo/test_lemo_sound_design_tool.py
+@@ -0,0 +1,275 @@
++import json
++import subprocess
++from pathlib import Path
++
++import pytest
++
++from tools.audio.audio_mixer import AudioMixer
++from tools.video.lemo.sound_design import manifest_sha256
++from tools.video.lemo_sound_design import LemoSoundDesign
++
++CANONICAL_MANIFEST = ".agents/skills/hyperframes-media/assets/sfx/manifest.json"
++
++
++def ffmpeg(*args):
++    subprocess.run(["ffmpeg", "-y", *args], check=True, capture_output=True)
++
++
++def make_video(path, *, audio=False, duration=2.0):
++    inputs = [
++        "-f", "lavfi", "-i",
++        f"color=c=0x1e3a8a:size=320x180:rate=24:duration={duration}",
++    ]
++    if audio:
++        inputs += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}"]
++    encode = [
++        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
++    ]
++    if audio:
++        encode += ["-c:a", "aac", "-shortest"]
++    else:
++        encode += ["-an"]
++    ffmpeg(*inputs, *encode, str(path))
++
++
++def probe(path):
++    out = subprocess.run(
++        ["ffprobe", "-v", "error", "-print_format", "json",
++         "-show_format", "-show_streams", str(path)],
++        check=True, capture_output=True, text=True,
++    ).stdout
++    return json.loads(out)
++
++
++def streams(path, kind):
++    return [s for s in probe(path)["streams"] if s.get("codec_type") == kind]
++
++
++@pytest.fixture
++def project(tmp_path, monkeypatch):
++    monkeypatch.setattr("tools.video.lemo_sound_design.PROJECTS_ROOT", tmp_path)
++    root = tmp_path / "demo"
++    clip_dir = root / "lemo/clips/clip-01"
++    clip_dir.mkdir(parents=True)
++    (root / "renders").mkdir()
++    (clip_dir / "clip.json").write_text(json.dumps({
++        "clip_id": "clip-01", "style_id": "swiss-motion",
++        "subject": "A tide timetable", "one_idea": "Tides repeat",
++        "aspect": "16:9", "width": 320, "height": 180, "fps": 24,
++        "duration_seconds": 2.0, "sound": "none", "text_mode": "title",
++        "inputs": {}, "facts": [],
++    }), encoding="utf-8")
++    make_video(root / "renders/visual-master.mp4")
++    return root
++
++
++def write_plan(root, *, cues=(), mode="auto", status="silent_no_match",
++               reason="no fitting bundled cue",
++               output="renders/final.mp4"):
++    plan = {
++        "version": "1.0", "clip_id": "clip-01", "mode": mode,
++        "duration_seconds": 2.0,
++        "master_path": "renders/visual-master.mp4",
++        "output_path": output,
++        "library": {"manifest": CANONICAL_MANIFEST,
++                    "sha256": manifest_sha256()},
++        "cues": list(cues),
++        "selection": {"status": status, "reason": reason},
++    }
++    (root / "lemo/sound-design.json").write_text(
++        json.dumps(plan), encoding="utf-8"
++    )
++    return plan
++
++
++def run(root, *, plan_path=None):
++    inputs = {
++        "operation": "apply", "project_id": "demo",
++        "project_dir": str(root), "clip_id": "clip-01",
++    }
++    if plan_path is not None:
++        inputs["plan_path"] = plan_path
++    return LemoSoundDesign().execute(inputs)
++
++
++def test_silent_no_match_copies_the_master_without_audio(project):
++    write_plan(project)
++    result = run(project)
++    assert result.success, result.error
++    assert result.data["status"] == "silent_no_match"
++    final = project / "renders/final.mp4"
++    assert final.read_bytes() == (project / "renders/visual-master.mp4").read_bytes()
++    assert not streams(final, "audio")
++
++
++def test_disabled_mode_copies_the_master(project):
++    write_plan(project, mode="off", status="disabled", reason="user asked silent")
++    result = run(project)
++    assert result.success, result.error
++    assert result.data["status"] == "disabled"
++    assert not streams(project / "renders/final.mp4", "audio")
++
++
++def test_master_with_audio_is_rejected(project):
++    make_video(project / "renders/visual-master.mp4", audio=True)
++    write_plan(project)
++    result = run(project)
++    assert not result.success
++    assert "audio" in result.error.lower()
++    assert not (project / "renders/final.mp4").exists()
++
++
++def test_output_equal_to_master_is_rejected(project):
++    write_plan(project, output="renders/visual-master.mp4")
++    result = run(project)
++    assert not result.success
++    assert "differ" in result.error.lower()
++    assert (project / "renders/visual-master.mp4").is_file()
++
++
++def test_output_escape_is_rejected(project, tmp_path):
++    write_plan(project, output="../../outside.mp4")
++    result = run(project)
++    assert not result.success
++    assert not (tmp_path / "outside.mp4").exists()
++    assert not (tmp_path.parent / "outside.mp4").exists()
++
++
++def test_plan_path_escape_is_rejected(project, tmp_path):
++    outside = tmp_path / "outside-plan.json"
++    outside.write_text("{}", encoding="utf-8")
++    result = run(project, plan_path=str(outside))
++    assert not result.success
++
++
++def test_plan_clip_id_must_match(project):
++    plan = write_plan(project)
++    plan["clip_id"] = "other"
++    (project / "lemo/sound-design.json").write_text(json.dumps(plan))
++    result = run(project)
++    assert not result.success
++    assert "clip" in result.error.lower()
++
++
++def test_plan_duration_must_match_the_clip(project):
++    plan = write_plan(project)
++    plan["duration_seconds"] = 3.0
++    (project / "lemo/sound-design.json").write_text(json.dumps(plan))
++    result = run(project)
++    assert not result.success
++
++
++def test_manifest_hash_mismatch_is_rejected(project):
++    plan = write_plan(project)
++    plan["library"]["sha256"] = "0" * 64
++    (project / "lemo/sound-design.json").write_text(json.dumps(plan))
++    result = run(project)
++    assert not result.success
++    assert "manifest" in result.error.lower()
++    assert not (project / "renders/final.mp4").exists()
++
++
++def test_selected_cue_mixes_and_muxes_audio(project):
++    write_plan(project, cues=[{
++        "catalog_key": "whoosh-short", "start_seconds": 0.5,
++        "volume": 0.2, "rationale": "title lands",
++    }], status="selected", reason="one accent on the title")
++    result = run(project)
++    assert result.success, result.error
++    assert result.data["status"] == "mixed"
++    final = project / "renders/final.mp4"
++    master = project / "renders/visual-master.mp4"
++    assert streams(final, "audio")[0]["codec_name"] == "aac"
++    assert streams(final, "video")[0]["codec_name"] == "h264"
++    assert streams(final, "video")[0]["width"] == 320
++    assert streams(final, "video")[0]["height"] == 180
++    assert streams(final, "video")[0]["avg_frame_rate"] == "24/1"
++    assert float(probe(final)["format"]["duration"]) <= (
++        float(probe(master)["format"]["duration"]) + 0.05
++    )
++    assert Path(result.data["mix_path"]).is_file()
++
++
++def test_long_cue_is_trimmed_to_master_duration(project):
++    write_plan(project, cues=[{
++        "catalog_key": "riser", "start_seconds": 0.0,
++        "volume": 0.1, "rationale": "opening lift",
++    }], status="selected", reason="one long riser")
++    result = run(project)
++    assert result.success, result.error
++    final = project / "renders/final.mp4"
++    assert streams(final, "audio")
++    assert float(probe(final)["format"]["duration"]) <= 2.05
++
++
++def test_final_is_capped_by_the_probed_master_not_the_authored_clip(project):
++    # The fixture master is slightly longer than the authored clip.json
++    # (2.03 s vs 2.0 s), still inside _verify_master's one-frame tolerance
++    # (1.5 / 24 = 0.0625 s). The final must be capped by the probed master, so
++    # reverting _op_apply to the authored clip duration fails this test.
++    make_video(project / "renders/visual-master.mp4", duration=2.03)
++    write_plan(project, cues=[{
++        "catalog_key": "whoosh-short", "start_seconds": 0.5,
++        "volume": 0.2, "rationale": "title lands",
++    }], status="selected", reason="one accent on the title")
++    result = run(project)
++    assert result.success, result.error
++
++    final = project / "renders/final.mp4"
++    master_duration = float(
++        probe(project / "renders/visual-master.mp4")["format"]["duration"]
++    )
++    assert master_duration > 2.02
++    final_duration = float(probe(final)["format"]["duration"])
++    assert final_duration > 2.005
++    assert final_duration <= 2.03 + 0.05
++
++
++def test_selected_result_exposes_probe_alias(project):
++    write_plan(project, cues=[{
++        "catalog_key": "whoosh-short", "start_seconds": 0.5,
++        "volume": 0.2, "rationale": "title lands",
++    }], status="selected", reason="one accent on the title")
++    result = run(project)
++    assert result.success, result.error
++    assert result.data["probe"] is result.data["final_probe"]
++
++
++def test_mix_request_disables_normalization_and_ducking(project, monkeypatch):
++    captured = {}
++
++    def fake_execute(self, inputs):
++        captured.update(inputs)
++        Path(inputs["output_path"]).write_bytes(b"RIFF")
++        from tools.base_tool import ToolResult
++        return ToolResult(success=True, data={})
++
++    monkeypatch.setattr(AudioMixer, "execute", fake_execute)
++    tool = LemoSoundDesign()
++    monkeypatch.setattr(
++        tool, "_probe", lambda path: {"format": {"duration": "2.0"}}
++    )
++    cues = [{
++        "path": project / "renders/visual-master.mp4",
++        "start_seconds": 0.5, "volume": 0.2,
++    }]
++    tool._mix(cues, 2.0, project / "assets/audio/clip-01-sfx.wav")
++    assert captured["normalize"] is False
++    assert captured["ducking"] == {"enabled": False}
++    assert captured["target_duration"] == 2.0
++    assert captured["tracks"][0]["role"] == "sfx"
++    assert captured["tracks"][0]["start_seconds"] == 0.5
++
++
++def test_sound_design_modules_do_not_import_network_or_paid_clients():
++    root = Path(__file__).resolve().parents[2]
++    sources = [
++        (root / "tools/video/lemo/sound_design.py").read_text(encoding="utf-8"),
++        (root / "tools/video/lemo_sound_design.py").read_text(encoding="utf-8"),
++    ]
++    for source in sources:
++        for token in (
++            "requests", "urllib", "http.client", "socket",
++            "heygen", "music_gen", "minicut_sfx",
++        ):
++            assert token not in source
+diff --git a/tests/lemo/test_sound_design_plan.py b/tests/lemo/test_sound_design_plan.py
+new file mode 100644
+index 0000000..8c4403c
+--- /dev/null
++++ b/tests/lemo/test_sound_design_plan.py
+@@ -0,0 +1,224 @@
++import json
++
++import pytest
++
++from tools.video.lemo.sound_design import (
++    SFX_DIR,
++    SoundDesignError,
++    load_manifest,
++    load_plan,
++    manifest_sha256,
++    resolve_cues,
++)
++
++CANONICAL_MANIFEST = ".agents/skills/hyperframes-media/assets/sfx/manifest.json"
++
++
++def plan(cues=(), mode="auto", status="selected", duration=6.0, reason="chosen beats"):
++    return {
++        "version": "1.0",
++        "clip_id": "clip-01",
++        "mode": mode,
++        "duration_seconds": duration,
++        "master_path": "renders/visual-master.mp4",
++        "output_path": "renders/final.mp4",
++        "library": {"manifest": CANONICAL_MANIFEST, "sha256": manifest_sha256()},
++        "cues": list(cues),
++        "selection": {"status": status, "reason": reason},
++    }
++
++
++def cue(key="whoosh-short", start=0.5, volume=0.2, rationale="title lands"):
++    return {
++        "catalog_key": key,
++        "start_seconds": start,
++        "volume": volume,
++        "rationale": rationale,
++    }
++
++
++def test_manifest_matches_bundled_files():
++    manifest = load_manifest()
++    files = {p.name for p in SFX_DIR.glob("*.mp3")}
++    assert {entry["file"] for entry in manifest.values()} == files
++    assert len(manifest) == 19
++
++
++def test_resolve_cues_sorts_and_resolves_paths():
++    resolved = resolve_cues(
++        plan([cue("click", 1.0), cue("whoosh-short", 0.2)]),
++        load_manifest(),
++        6.0,
++    )
++    assert [c["catalog_key"] for c in resolved] == ["whoosh-short", "click"]
++    assert all(c["path"].is_file() for c in resolved)
++    assert all(SFX_DIR.resolve() in c["path"].parents for c in resolved)
++
++
++def test_selected_with_no_cues_is_rejected():
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan([], status="selected"), load_manifest(), 6.0)
++
++
++def test_silent_no_match_requires_a_reason_and_no_cues():
++    with pytest.raises(SoundDesignError):
++        resolve_cues(
++            plan([], status="silent_no_match", reason=""),
++            load_manifest(),
++            6.0,
++        )
++    assert resolve_cues(
++        plan([], status="silent_no_match", reason="no fitting cue"),
++        load_manifest(),
++        6.0,
++    ) == []
++
++
++def test_off_mode_requires_disabled_and_no_cues():
++    assert resolve_cues(
++        plan([], mode="off", status="disabled"), load_manifest(), 6.0
++    ) == []
++    with pytest.raises(SoundDesignError):
++        resolve_cues(
++            plan([cue()], mode="off", status="disabled"),
++            load_manifest(),
++            6.0,
++        )
++
++
++def test_cue_at_or_past_clip_end_is_rejected():
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan([cue(start=6.0)]), load_manifest(), 6.0)
++
++
++def test_long_cue_is_clamped_to_the_clip_end():
++    resolved = resolve_cues(
++        plan([cue("riser", start=5.0, volume=0.1)]),
++        load_manifest(),
++        6.0,
++    )
++    assert resolved[0]["source_duration_seconds"] > 6.0
++    assert resolved[0]["end_seconds"] == 6.0
++
++
++def test_at_most_two_cues_may_overlap():
++    with pytest.raises(SoundDesignError):
++        resolve_cues(
++            plan([cue("click", 1.0), cue("whoosh-short", 1.0), cue("pop", 1.0)]),
++            load_manifest(),
++            6.0,
++        )
++    assert len(
++        resolve_cues(
++            plan([cue("click", 1.0), cue("whoosh-short", 1.0)]),
++            load_manifest(),
++            6.0,
++        )
++    ) == 2
++
++
++def test_volume_caps_are_enforced():
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan([cue(volume=0.3)]), load_manifest(), 6.0)
++    with pytest.raises(SoundDesignError):
++        resolve_cues(
++            plan([cue(volume=0.2)], mode="quiet"),
++            load_manifest(),
++            6.0,
++        )
++    assert resolve_cues(
++        plan([cue(volume=0.12)], mode="quiet"), load_manifest(), 6.0
++    )[0]["volume"] == 0.12
++
++
++def test_unknown_catalog_key_is_rejected():
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan([cue("not-a-real-cue")]), load_manifest(), 6.0)
++
++
++def test_manifest_file_escape_is_rejected(tmp_path):
++    fake = {"bad": {"file": "../escape.mp3", "duration": 1.0, "description": "x"}}
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan([cue("bad")]), fake, 6.0, sfx_dir=tmp_path)
++
++
++def test_cue_symlink_escape_is_rejected(tmp_path):
++    outside = tmp_path / "outside.mp3"
++    outside.write_bytes(b"not audio")
++    sfx = tmp_path / "sfx"
++    sfx.mkdir()
++    (sfx / "bad.mp3").symlink_to(outside)
++    fake = {"bad": {"file": "bad.mp3", "duration": 1.0, "description": "x"}}
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan([cue("bad")]), fake, 6.0, sfx_dir=sfx)
++
++
++def test_plan_hash_must_match_the_manifest(tmp_path):
++    bad = plan([], status="silent_no_match", reason="no cue")
++    bad["library"]["sha256"] = "0" * 64
++    path = tmp_path / "plan.json"
++    path.write_text(json.dumps(bad), encoding="utf-8")
++    with pytest.raises(SoundDesignError):
++        load_plan(path)
++
++
++def test_plan_duration_must_match_the_clip():
++    with pytest.raises(SoundDesignError):
++        resolve_cues(
++            plan([], status="silent_no_match", reason="no cue", duration=7.0),
++            load_manifest(),
++            6.0,
++        )
++
++
++def test_load_plan_accepts_a_valid_plan(tmp_path):
++    path = tmp_path / "plan.json"
++    path.write_text(json.dumps(plan([cue()])), encoding="utf-8")
++    assert load_plan(path) == plan([cue()])
++
++
++def test_load_plan_rejects_a_schema_violation(tmp_path):
++    invalid = plan([cue(volume=0.5)])
++    path = tmp_path / "plan.json"
++    path.write_text(json.dumps(invalid), encoding="utf-8")
++    with pytest.raises(SoundDesignError):
++        load_plan(path)
++
++
++def test_load_plan_rejects_a_missing_file(tmp_path):
++    with pytest.raises(SoundDesignError):
++        load_plan(tmp_path / "missing.json")
++
++
++def test_more_than_three_cues_are_rejected():
++    cues = [cue("click", 0.0), cue("click", 1.0), cue("click", 2.0), cue("click", 3.0)]
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan(cues), load_manifest(), 6.0)
++
++
++def test_negative_start_and_volume_are_rejected():
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan([cue(start=-0.1)]), load_manifest(), 6.0)
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan([cue(volume=-0.1)]), load_manifest(), 6.0)
++
++
++def test_manifest_entries_must_be_well_formed(tmp_path):
++    with pytest.raises(SoundDesignError):
++        resolve_cues(plan([cue("bad")]), {"bad": "not a dict"}, 6.0, sfx_dir=tmp_path)
++    with pytest.raises(SoundDesignError):
++        resolve_cues(
++            plan([cue("bad")]),
++            {"bad": {"file": "bad.mp3", "duration": 0.0, "description": "x"}},
++            6.0,
++            sfx_dir=tmp_path,
++        )
++
++
++def test_an_end_at_a_start_time_does_not_count_as_overlap():
++    resolved = resolve_cues(
++        plan([cue("pop", 0.0), cue("click", 0.72), cue("whoosh-short", 0.72)]),
++        load_manifest(),
++        6.0,
++    )
++    assert [c["catalog_key"] for c in resolved] == ["pop", "click", "whoosh-short"]
+diff --git a/tools/video/lemo/sound_design.py b/tools/video/lemo/sound_design.py
+new file mode 100644
+index 0000000..dbdaa7d
+--- /dev/null
++++ b/tools/video/lemo/sound_design.py
+@@ -0,0 +1,292 @@
++"""Cue planning and resolution for Lemo sound design.
++
++The plan is authored by an agent and resolved here against the fixed,
++bundled sound-effect library. This module is pure: it reads the library
++manifest and a plan file, validates them, and resolves cue paths. It does no
++rendering, audio processing, or network access.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import math
++from pathlib import Path
++from typing import Any
++
++import jsonschema
++
++REPO_ROOT = Path(__file__).resolve().parents[3]
++
++SFX_MANIFEST_REL = ".agents/skills/hyperframes-media/assets/sfx/manifest.json"
++SFX_MANIFEST_PATH = REPO_ROOT / SFX_MANIFEST_REL
++SFX_DIR = SFX_MANIFEST_PATH.parent
++PLAN_SCHEMA_PATH = REPO_ROOT / "schemas" / "lemo" / "sound_design.schema.json"
++
++MAX_CUES = 3
++MAX_OVERLAP = 2
++VOLUME_CAPS = {"auto": 0.25, "quiet": 0.12, "off": 0.0}
++
++_DURATION_TOLERANCE_SECONDS = 0.001
++
++
++class SoundDesignError(ValueError):
++    """Raised when a sound-design plan or the sound library is invalid."""
++
++
++def _is_number(value: Any) -> bool:
++    return isinstance(value, (int, float)) and not isinstance(value, bool)
++
++
++def _is_finite_number(value: Any) -> bool:
++    return _is_number(value) and math.isfinite(value)
++
++
++def _is_flat_filename(value: Any) -> bool:
++    """True for a plain file name with no directory part or traversal."""
++    if not isinstance(value, str) or not value:
++        return False
++    if value in {".", ".."}:
++        return False
++    if "/" in value or "\\" in value or ".." in value:
++        return False
++    return not Path(value).is_absolute()
++
++
++def manifest_sha256() -> str:
++    """Return the SHA-256 of the canonical library manifest bytes."""
++    return hashlib.sha256(SFX_MANIFEST_PATH.read_bytes()).hexdigest()
++
++
++def load_manifest() -> dict[str, dict[str, Any]]:
++    """Load and validate the fixed sound-effect library manifest."""
++    try:
++        data = json.loads(SFX_MANIFEST_PATH.read_text(encoding="utf-8"))
++    except (OSError, json.JSONDecodeError) as exc:
++        raise SoundDesignError(
++            f"cannot read the sound library manifest {SFX_MANIFEST_PATH}: {exc}"
++        ) from exc
++
++    if not isinstance(data, dict):
++        raise SoundDesignError(
++            f"sound library manifest {SFX_MANIFEST_PATH} must be a JSON object"
++        )
++
++    manifest: dict[str, dict[str, Any]] = {}
++    for key, entry in data.items():
++        if not isinstance(key, str) or not key:
++            raise SoundDesignError("sound library keys must be non-empty strings")
++        if not isinstance(entry, dict):
++            raise SoundDesignError(f"sound library entry {key!r} must be an object")
++        if not _is_flat_filename(entry.get("file")):
++            raise SoundDesignError(
++                f"sound library entry {key!r} must name a flat file, got {entry.get('file')!r}"
++            )
++        duration = entry.get("duration")
++        if not _is_finite_number(duration) or duration <= 0:
++            raise SoundDesignError(
++                f"sound library entry {key!r} must have a positive duration, got {duration!r}"
++            )
++        description = entry.get("description")
++        if not isinstance(description, str) or not description.strip():
++            raise SoundDesignError(
++                f"sound library entry {key!r} must have a non-empty description"
++            )
++        manifest[key] = entry
++    return manifest
++
++
++def load_plan(path: Path) -> dict[str, Any]:
++    """Load a plan file, validate it against the schema, and pin the library."""
++    plan_path = Path(path)
++    try:
++        plan = json.loads(plan_path.read_text(encoding="utf-8"))
++        schema = json.loads(PLAN_SCHEMA_PATH.read_text(encoding="utf-8"))
++        jsonschema.validate(plan, schema)
++    except (OSError, json.JSONDecodeError, jsonschema.ValidationError) as exc:
++        raise SoundDesignError(
++            f"invalid sound-design plan {plan_path}: {exc}"
++        ) from exc
++
++    library = plan["library"]
++    if library["manifest"] != SFX_MANIFEST_REL:
++        raise SoundDesignError(
++            f"plan library.manifest must be {SFX_MANIFEST_REL!r}, "
++            f"got {library['manifest']!r}"
++        )
++    try:
++        expected_sha256 = manifest_sha256()
++    except OSError as exc:
++        raise SoundDesignError(
++            f"cannot hash the sound library manifest {SFX_MANIFEST_PATH}: {exc}"
++        ) from exc
++    if library["sha256"] != expected_sha256:
++        raise SoundDesignError(
++            "plan library.sha256 does not match the bundled sound library manifest"
++        )
++    return plan
++
++
++def selection_status(plan: dict[str, Any], clip_duration: float) -> str:
++    """Validate the plan's mode/status/cue relationship and return the status."""
++    mode = plan.get("mode")
++    if mode not in VOLUME_CAPS:
++        raise SoundDesignError(f"unknown sound-design mode {mode!r}")
++
++    selection = plan.get("selection")
++    if not isinstance(selection, dict):
++        raise SoundDesignError("plan selection must be an object")
++    status = selection.get("status")
++    reason = selection.get("reason")
++    if not isinstance(reason, str) or not reason.strip():
++        raise SoundDesignError("plan selection.reason must be a non-empty string")
++
++    cues = plan.get("cues")
++    if not isinstance(cues, list):
++        raise SoundDesignError("plan cues must be a list")
++
++    duration = plan.get("duration_seconds")
++    if not _is_finite_number(duration) or not _is_finite_number(clip_duration):
++        raise SoundDesignError("plan and clip durations must be numbers")
++    if abs(duration - clip_duration) > _DURATION_TOLERANCE_SECONDS:
++        raise SoundDesignError(
++            f"plan duration {duration!r}s does not match the clip's {clip_duration!r}s"
++        )
++
++    if mode == "off":
++        if status != "disabled":
++            raise SoundDesignError(
++                f"mode 'off' requires selection.status 'disabled', got {status!r}"
++            )
++        if cues:
++            raise SoundDesignError("mode 'off' requires zero cues")
++        return "disabled"
++
++    if status == "selected":
++        if not cues:
++            raise SoundDesignError("selection.status 'selected' requires at least one cue")
++        return "selected"
++
++    if status == "silent_no_match":
++        if cues:
++            raise SoundDesignError("selection.status 'silent_no_match' requires zero cues")
++        return "silent_no_match"
++
++    if status == "disabled":
++        raise SoundDesignError("selection.status 'disabled' is only valid when mode is 'off'")
++    raise SoundDesignError(f"mode {mode!r} is incompatible with status {status!r}")
++
++
++def _check_overlap(cues: list[dict[str, Any]]) -> None:
++    """Reject any instant where more than MAX_OVERLAP cues are active."""
++    # Ends sort before starts at the same timestamp, so a cue that ends exactly
++    # where another begins does not count as an overlap.
++    events = []
++    for cue in cues:
++        events.append((cue["start_seconds"], 1, cue["catalog_key"]))
++        events.append((cue["end_seconds"], 0, cue["catalog_key"]))
++    events.sort(key=lambda event: (event[0], event[1]))
++
++    active: list[str] = []
++    for _, is_start, key in events:
++        if is_start:
++            active.append(key)
++            if len(active) > MAX_OVERLAP:
++                raise SoundDesignError(
++                    f"at most {MAX_OVERLAP} cues may overlap at once: {', '.join(active)}"
++                )
++        else:
++            active.remove(key)
++
++
++def resolve_cues(
++    plan: dict[str, Any],
++    manifest: dict[str, dict[str, Any]],
++    clip_duration: float,
++    *,
++    sfx_dir: Path = SFX_DIR,
++) -> list[dict[str, Any]]:
++    """Resolve a validated plan's cues to files under the sound library."""
++    if selection_status(plan, clip_duration) != "selected":
++        return []
++
++    cues = plan["cues"]
++    if len(cues) > MAX_CUES:
++        raise SoundDesignError(f"a plan may hold at most {MAX_CUES} cues")
++    if not isinstance(manifest, dict):
++        raise SoundDesignError("sound library manifest must be an object")
++
++    mode = plan["mode"]
++    volume_cap = VOLUME_CAPS[mode]
++    sfx_root = Path(sfx_dir).resolve()
++    resolved: list[dict[str, Any]] = []
++
++    for index, raw_cue in enumerate(cues):
++        if not isinstance(raw_cue, dict):
++            raise SoundDesignError(f"cue {index} must be an object")
++
++        key = raw_cue.get("catalog_key")
++        if not isinstance(key, str) or not key:
++            raise SoundDesignError(f"cue {index} must have a non-empty catalog_key")
++        entry = manifest.get(key)
++        if entry is None:
++            raise SoundDesignError(f"cue {index} uses unknown catalog key {key!r}")
++        if not isinstance(entry, dict):
++            raise SoundDesignError(f"sound library entry {key!r} must be an object")
++
++        file = entry.get("file")
++        if not _is_flat_filename(file):
++            raise SoundDesignError(
++                f"sound library entry {key!r} must name a flat file, got {file!r}"
++            )
++
++        source_duration = entry.get("duration")
++        if not _is_finite_number(source_duration) or source_duration <= 0:
++            raise SoundDesignError(
++                f"sound library entry {key!r} must have a positive duration"
++            )
++
++        path = (sfx_root / file).resolve()
++        if not path.is_file():
++            raise SoundDesignError(
++                f"cue {index} ({key!r}) does not resolve to a file under {sfx_root}"
++            )
++        if sfx_root not in path.parents:
++            raise SoundDesignError(
++                f"cue {index} ({key!r}) resolves outside the sound library {sfx_root}"
++            )
++
++        start = raw_cue.get("start_seconds")
++        if not _is_finite_number(start) or not 0 <= start < clip_duration:
++            raise SoundDesignError(
++                f"cue {index} ({key!r}) start_seconds must be within [0, {clip_duration})"
++            )
++
++        volume = raw_cue.get("volume")
++        if not _is_finite_number(volume) or not 0 <= volume <= volume_cap:
++            raise SoundDesignError(
++                f"cue {index} ({key!r}) volume must be within [0, {volume_cap}] "
++                f"for mode {mode!r}"
++            )
++
++        rationale = raw_cue.get("rationale")
++        if not isinstance(rationale, str) or not rationale.strip():
++            raise SoundDesignError(
++                f"cue {index} ({key!r}) must have a non-empty rationale"
++            )
++
++        resolved.append(
++            {
++                "catalog_key": key,
++                "path": path,
++                "start_seconds": start,
++                "volume": volume,
++                "source_duration_seconds": source_duration,
++                "end_seconds": min(start + source_duration, clip_duration),
++                "rationale": rationale,
++            }
++        )
++
++    resolved.sort(key=lambda cue: (cue["start_seconds"], cue["catalog_key"]))
++    _check_overlap(resolved)
++    return resolved
+diff --git a/tools/video/lemo_sound_design.py b/tools/video/lemo_sound_design.py
+new file mode 100644
+index 0000000..502cb9c
+--- /dev/null
++++ b/tools/video/lemo_sound_design.py
+@@ -0,0 +1,590 @@
++"""Delivery for a Lemo clip's sound-design plan.
++
++``lemo_sound_design`` turns an agent-authored plan (see
++``tools.video.lemo.sound_design``) into a final MP4 under the project. A
++``silent_no_match`` or ``disabled`` plan copies the verified silent master
++byte-for-byte to the planned output. A ``selected`` plan mixes its resolved
++bundled cues with ``AudioMixer`` and muxes that mix under a copied video
++stream, never re-encoding the picture.
++
++The tool reuses ``LemoRender`` for workspace path rules, ``clip.json`` loading
++and the single silent-master contract check; it never reimplements them.
++"""
++
++from __future__ import annotations
++
++import json
++import math
++import os
++import shutil
++import time
++from pathlib import Path
++from typing import Any
++
++from tools.audio.audio_mixer import AudioMixer
++from tools.base_tool import (
++    BaseTool,
++    Determinism,
++    ExecutionMode,
++    ToolCommandError,
++    ToolResult,
++    ToolRuntime,
++    ToolStability,
++    ToolTier,
++)
++from tools.video.lemo.sound_design import (
++    SoundDesignError,
++    load_manifest,
++    load_plan,
++    manifest_sha256,
++    resolve_cues,
++    selection_status,
++)
++from tools.video.lemo_render import (
++    PROJECT_ID_RE,
++    LemoRender,
++    LemoRenderError,
++)
++
++REPO_ROOT = Path(__file__).resolve().parents[2]
++PROJECTS_ROOT = REPO_ROOT / "projects"
++
++
++def _positive_number(value: Any, label: str) -> None:
++    """Raise unless ``value`` is a finite, positive number (not a bool)."""
++    if (
++        isinstance(value, bool)
++        or not isinstance(value, (int, float))
++        or not math.isfinite(value)
++        or value <= 0
++    ):
++        raise SoundDesignError(
++            f"clip.json {label} must be a positive number, got {value!r}"
++        )
++
++
++class LemoSoundDesign(BaseTool):
++    name = "lemo_sound_design"
++    version = "0.1.0"
++    tier = ToolTier.CORE
++    capability = "video_post"
++    provider = "ffmpeg"
++    stability = ToolStability.BETA
++    execution_mode = ExecutionMode.SYNC
++    determinism = Determinism.DETERMINISTIC
++    runtime = ToolRuntime.LOCAL
++
++    dependencies = ["cmd:ffmpeg", "cmd:ffprobe"]
++    install_instructions = (
++        "Install ffmpeg and ffprobe (the StudioKat Nix shell provides both)."
++    )
++
++    input_schema = {
++        "type": "object",
++        "required": ["operation", "project_id", "clip_id"],
++        "properties": {
++            "operation": {"type": "string", "enum": ["apply"]},
++            "project_id": {"type": "string"},
++            "clip_id": {"type": "string"},
++            "project_dir": {"type": "string"},
++            "plan_path": {"type": "string"},
++        },
++        "additionalProperties": False,
++    }
++
++    # ------------------------------------------------------------------
++    # Paths, clip loading, and probes
++    # ------------------------------------------------------------------
++
++    def _resolve_project_dir(self, inputs: dict[str, Any]) -> Path:
++        project_id = inputs.get("project_id")
++        if not isinstance(project_id, str) or not PROJECT_ID_RE.match(project_id):
++            raise SoundDesignError(
++                f"Invalid project_id {project_id!r}: use letters, numbers, '.', "
++                "'_' or '-' only, starting with a letter or number."
++            )
++
++        root = PROJECTS_ROOT.resolve()
++        raw = inputs.get("project_dir")
++        if raw:
++            candidate = Path(str(raw)).expanduser()
++            if not candidate.is_absolute():
++                candidate = REPO_ROOT / candidate
++            candidate = candidate.resolve()
++        else:
++            candidate = (PROJECTS_ROOT / project_id).resolve()
++
++        try:
++            candidate.relative_to(root)
++        except ValueError as exc:
++            raise SoundDesignError(
++                f"project_dir {candidate} must stay under {root}"
++            ) from exc
++
++        if candidate.name != project_id:
++            raise SoundDesignError(
++                f"project_dir {candidate} must end with project_id {project_id!r}"
++            )
++        if not candidate.is_dir():
++            raise SoundDesignError(
++                f"Project directory not found: {candidate}. Run init_project first."
++            )
++        return candidate
++
++    def _clip_dir(self, project_dir: Path, clip_id: Any) -> Path:
++        if not isinstance(clip_id, str) or not PROJECT_ID_RE.match(clip_id):
++            raise SoundDesignError(
++                f"Invalid clip_id {clip_id!r}: use letters, numbers, '.', '_' or "
++                "'-' only, starting with a letter or number."
++            )
++
++        workspace = project_dir / "lemo"
++        if workspace.is_symlink():
++            raise SoundDesignError(
++                f"Lemo workspace must not be a symlink: {workspace}"
++            )
++        if not workspace.is_dir():
++            raise SoundDesignError(
++                f"Lemo workspace not found at {workspace}. Run lemo_render "
++                "operation='new' first."
++            )
++
++        clips_root = workspace / "clips"
++        if clips_root.is_symlink():
++            raise SoundDesignError(
++                f"Lemo clips directory must not be a symlink: {clips_root}"
++            )
++        clips_root = clips_root.resolve()
++        if not clips_root.is_dir():
++            raise SoundDesignError(
++                f"Lemo clips directory not found at {clips_root}"
++            )
++
++        clip_dir = (clips_root / clip_id).resolve()
++        try:
++            clip_dir.relative_to(clips_root)
++        except ValueError as exc:
++            raise SoundDesignError(
++                f"clip_id {clip_id!r} escapes the clips directory: {clip_dir}"
++            ) from exc
++        if not clip_dir.is_dir():
++            raise SoundDesignError(f"Clip directory not found: {clip_dir}")
++        return clip_dir
++
++    def _project_path(
++        self,
++        project_dir: Path,
++        raw: Any,
++        default: str,
++        label: str,
++    ) -> Path:
++        root = project_dir.resolve()
++
++        def inside(path: Path) -> bool:
++            try:
++                path.relative_to(root)
++                return True
++            except ValueError:
++                return False
++
++        if raw is None:
++            resolved = (project_dir / default).resolve()
++        else:
++            candidate = Path(str(raw)).expanduser()
++            if candidate.is_absolute():
++                resolved = candidate.resolve()
++            else:
++                # Both project-relative ("renders/final.mp4") and
++                # workspace-relative ("../renders/final.mp4") paths are natural.
++                resolved = (project_dir / candidate).resolve()
++                if not inside(resolved):
++                    resolved = (project_dir / "lemo" / candidate).resolve()
++
++        if not inside(resolved):
++            raise SoundDesignError(
++                f"{label} {resolved} must stay under the project directory {root}"
++            )
++        return resolved
++
++    def _load_clip(self, clip_dir: Path, clip_id: str) -> dict[str, Any]:
++        try:
++            clip = LemoRender._load_clip(clip_dir)
++        except Exception as exc:
++            raise SoundDesignError(
++                f"Could not read {clip_dir / 'clip.json'}: {exc}"
++            ) from exc
++        if not isinstance(clip, dict):
++            raise SoundDesignError(
++                f"{clip_dir / 'clip.json'} must contain a JSON object"
++            )
++        if clip.get("clip_id") != clip_id:
++            raise SoundDesignError(
++                f"clip.json clip_id {clip.get('clip_id')!r} does not match the "
++                f"requested clip {clip_id!r}"
++            )
++        if clip.get("sound") != "none":
++            raise SoundDesignError(
++                "clip.json sound must be 'none' (the master must be silent); "
++                f"got {clip.get('sound')!r} — audio is not allowed"
++            )
++        for label in ("duration_seconds", "fps", "width", "height"):
++            _positive_number(clip.get(label), label)
++        return clip
++
++    def _probe(self, path: Path) -> dict[str, Any]:
++        try:
++            proc = self.run_command(
++                [
++                    "ffprobe",
++                    "-v",
++                    "error",
++                    "-print_format",
++                    "json",
++                    "-show_format",
++                    "-show_streams",
++                    str(path),
++                ],
++                timeout=120,
++            )
++        except ToolCommandError as exc:
++            raise SoundDesignError(f"ffprobe failed for {path}: {exc}") from exc
++        try:
++            return json.loads(proc.stdout or "{}")
++        except json.JSONDecodeError as exc:
++            raise SoundDesignError(
++                f"ffprobe returned invalid JSON for {path}: {exc}"
++            ) from exc
++
++    # ------------------------------------------------------------------
++    # Verification and delivery
++    # ------------------------------------------------------------------
++
++    def _verify_master(self, probe: dict[str, Any], clip: dict[str, Any]) -> None:
++        try:
++            LemoRender._verify_render(
++                probe,
++                width=int(clip["width"]),
++                height=int(clip["height"]),
++                fps=int(clip["fps"]),
++                duration=clip["duration_seconds"],
++                sound="none",
++            )
++        except LemoRenderError as exc:
++            raise SoundDesignError(
++                f"Silent master failed verification: {exc}"
++            ) from exc
++
++    def _copy_silent(self, master: Path, output: Path) -> None:
++        output.parent.mkdir(parents=True, exist_ok=True)
++        temp = output.with_name(
++            f".{output.stem}.sound-design-{time.time_ns()}{output.suffix}"
++        )
++        try:
++            shutil.copyfile(master, temp)
++            os.replace(temp, output)
++        finally:
++            temp.unlink(missing_ok=True)
++
++    def _mix(
++        self,
++        cues: list[dict[str, Any]],
++        target_duration: float,
++        mix_path: Path,
++    ) -> None:
++        mix_path.parent.mkdir(parents=True, exist_ok=True)
++        tracks = [
++            {
++                "path": str(cue["path"]),
++                "role": "sfx",
++                "volume": cue["volume"],
++                "start_seconds": cue["start_seconds"],
++            }
++            for cue in cues
++        ]
++        try:
++            result = AudioMixer().execute(
++                {
++                    "operation": "full_mix",
++                    "tracks": tracks,
++                    "normalize": False,
++                    "ducking": {"enabled": False},
++                    "output_path": str(mix_path),
++                    "target_duration": target_duration,
++                }
++            )
++        except ToolCommandError as exc:
++            raise SoundDesignError(f"SFX mix failed: {exc}") from exc
++        except SoundDesignError:
++            raise
++        except Exception as exc:
++            raise SoundDesignError(
++                f"SFX mix failed: {type(exc).__name__}: {exc}"
++            ) from exc
++
++        if not result.success:
++            raise SoundDesignError(f"SFX mix failed: {result.error}")
++        if not mix_path.is_file():
++            raise SoundDesignError(f"SFX mix produced no file at {mix_path}")
++
++        probe = self._probe(mix_path)
++        try:
++            mix_duration = float((probe.get("format") or {})["duration"])
++        except (KeyError, TypeError, ValueError) as exc:
++            raise SoundDesignError(
++                f"SFX mix has no readable duration: {mix_path}"
++            ) from exc
++        if abs(mix_duration - target_duration) > 0.05:
++            raise SoundDesignError(
++                f"SFX mix duration {mix_duration:g}s does not match the "
++                f"expected {target_duration:g}s"
++            )
++
++    def _mux(
++        self,
++        master: Path,
++        mix: Path,
++        output: Path,
++        target_duration: float,
++    ) -> None:
++        output.parent.mkdir(parents=True, exist_ok=True)
++        temp = output.with_name(
++            f".{output.stem}.sound-design-{time.time_ns()}{output.suffix}"
++        )
++        try:
++            try:
++                self.run_command(
++                    [
++                        "ffmpeg",
++                        "-y",
++                        "-i",
++                        str(master),
++                        "-i",
++                        str(mix),
++                        "-map",
++                        "0:v:0",
++                        "-map",
++                        "1:a:0",
++                        "-c:v",
++                        "copy",
++                        "-c:a",
++                        "aac",
++                        "-b:a",
++                        "192k",
++                        "-af",
++                        "apad",
++                        "-t",
++                        str(target_duration),
++                        "-movflags",
++                        "+faststart",
++                        str(temp),
++                    ],
++                    timeout=600,
++                )
++            except ToolCommandError as exc:
++                raise SoundDesignError(f"SFX mux failed: {exc}") from exc
++            os.replace(temp, output)
++        finally:
++            temp.unlink(missing_ok=True)
++
++    def _verify_final(
++        self,
++        probe: dict[str, Any],
++        *,
++        width: Any,
++        height: Any,
++        fps: Any,
++        master_duration: Any,
++        expect_audio: bool,
++    ) -> None:
++        streams = probe.get("streams") or []
++        videos = [s for s in streams if s.get("codec_type") == "video"]
++        audios = [s for s in streams if s.get("codec_type") == "audio"]
++
++        if len(videos) != 1:
++            raise SoundDesignError(
++                "final render must have exactly one video stream, found "
++                f"{len(videos)}"
++            )
++        video = videos[0]
++        if (
++            int(video.get("width") or 0) != int(width)
++            or int(video.get("height") or 0) != int(height)
++        ):
++            raise SoundDesignError(
++                f"final render size {video.get('width')}x{video.get('height')} "
++                f"does not match the clip {int(width)}x{int(height)}"
++            )
++
++        rate = LemoRender._rate(
++            video.get("avg_frame_rate") or video.get("r_frame_rate")
++        )
++        if abs(rate - float(fps)) > 0.01:
++            raise SoundDesignError(
++                f"final render fps {rate:g} does not match the clip {fps}"
++            )
++
++        if expect_audio:
++            if not any(stream.get("codec_name") == "aac" for stream in audios):
++                raise SoundDesignError(
++                    "final render must have an AAC audio stream"
++                )
++        elif audios:
++            raise SoundDesignError(
++                "final render has an audio stream but no audio was expected"
++            )
++
++        raw_duration = (probe.get("format") or {}).get("duration")
++        try:
++            actual = float(raw_duration)
++        except (TypeError, ValueError) as exc:
++            raise SoundDesignError(
++                "final render has no readable duration"
++            ) from exc
++        tolerance = 1.5 / float(fps)
++        if abs(actual - float(master_duration)) > tolerance:
++            raise SoundDesignError(
++                f"final render duration {actual:g}s is more than one frame from "
++                f"the master's {master_duration}s"
++            )
++
++    @staticmethod
++    def _cue_summary(cues: list[dict[str, Any]]) -> list[dict[str, Any]]:
++        return [
++            {
++                "catalog_key": cue["catalog_key"],
++                "path": str(cue["path"]),
++                "start_seconds": cue["start_seconds"],
++                "end_seconds": cue["end_seconds"],
++                "volume": cue["volume"],
++                "rationale": cue["rationale"],
++            }
++            for cue in cues
++        ]
++
++    # ------------------------------------------------------------------
++    # Operations
++    # ------------------------------------------------------------------
++
++    def _op_apply(self, inputs: dict[str, Any]) -> ToolResult:
++        project_dir = self._resolve_project_dir(inputs)
++        clip_id = inputs.get("clip_id")
++        clip_dir = self._clip_dir(project_dir, clip_id)
++
++        plan_path = self._project_path(
++            project_dir,
++            inputs.get("plan_path"),
++            "lemo/sound-design.json",
++            "Plan path",
++        )
++        plan = load_plan(plan_path)
++        if plan["clip_id"] != clip_id:
++            raise SoundDesignError(
++                f"plan clip_id {plan['clip_id']!r} does not match clip {clip_id!r}"
++            )
++
++        clip = self._load_clip(clip_dir, clip_id)
++        clip_duration = clip["duration_seconds"]
++        status = selection_status(plan, clip_duration)
++        cues = resolve_cues(plan, load_manifest(), clip_duration)
++
++        master = self._project_path(
++            project_dir, plan["master_path"], plan["master_path"], "Master path"
++        )
++        output = self._project_path(
++            project_dir, plan["output_path"], plan["output_path"], "Output path"
++        )
++        if master == output:
++            raise SoundDesignError(
++                f"master path and output path must differ: {master}"
++            )
++        if not master.is_file():
++            raise SoundDesignError(f"silent master not found: {master}")
++
++        master_probe = self._probe(master)
++        self._verify_master(master_probe, clip)
++
++        # The probed master duration, not the authored clip duration, caps the
++        # final so a muxed output can never outlast the picture.
++        try:
++            target_duration = float((master_probe.get("format") or {})["duration"])
++        except (KeyError, TypeError, ValueError) as exc:
++            raise SoundDesignError(
++                f"silent master has no readable duration: {master}"
++            ) from exc
++
++        mix_path: Path | None = None
++        if status == "selected":
++            mix_path = self._project_path(
++                project_dir,
++                f"assets/audio/{clip_id}-sfx.wav",
++                f"assets/audio/{clip_id}-sfx.wav",
++                "Mix path",
++            )
++            self._mix(cues, target_duration, mix_path)
++            self._mux(master, mix_path, output, target_duration)
++            final_probe = self._probe(output)
++            self._verify_final(
++                final_probe,
++                width=clip["width"],
++                height=clip["height"],
++                fps=clip["fps"],
++                master_duration=target_duration,
++                expect_audio=True,
++            )
++            final_status = "mixed"
++            audio_expected = True
++        elif status in ("silent_no_match", "disabled"):
++            self._copy_silent(master, output)
++            final_probe = self._probe(output)
++            self._verify_final(
++                final_probe,
++                width=clip["width"],
++                height=clip["height"],
++                fps=clip["fps"],
++                master_duration=target_duration,
++                expect_audio=False,
++            )
++            final_status = status
++            audio_expected = False
++        else:
++            raise SoundDesignError(f"unknown selection status {status!r}")
++
++        return ToolResult(
++            success=True,
++            artifacts=[str(output)],
++            data={
++                "status": final_status,
++                "mode": plan["mode"],
++                "master_path": str(master),
++                "final_path": str(output),
++                "cue_plan_path": str(plan_path),
++                "cues": self._cue_summary(cues),
++                "manifest_sha256": manifest_sha256(),
++                "mix_path": str(mix_path) if mix_path is not None else None,
++                "audio_expected": audio_expected,
++                "master_probe": master_probe,
++                "probe": final_probe,
++                "final_probe": final_probe,
++            },
++        )
++
++    # ------------------------------------------------------------------
++    # Dispatch
++    # ------------------------------------------------------------------
++
++    def execute(self, inputs: dict[str, Any]) -> ToolResult:
++        operation = inputs.get("operation")
++        if not isinstance(operation, str):
++            return ToolResult(success=False, error="operation is required")
++        if operation not in self.input_schema["properties"]["operation"]["enum"]:
++            return ToolResult(success=False, error=f"Unknown operation {operation!r}")
++
++        try:
++            result = self._op_apply(inputs)
++            result.data.setdefault("operation", operation)
++            result.data.setdefault("project_id", inputs.get("project_id"))
++            return result
++        except SoundDesignError as exc:
++            return ToolResult(success=False, error=str(exc))
++        except Exception as exc:
++            return ToolResult(success=False, error=f"{type(exc).__name__}: {exc}")
