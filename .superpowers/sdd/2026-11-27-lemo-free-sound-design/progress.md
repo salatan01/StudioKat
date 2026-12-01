@@ -50,4 +50,6 @@ Rulings: none required — scan clean.
 - Final scoped re-review (6a02ad6..caa1c92): all findings ADDRESSED, no new Critical/Important. Minor (deferred): `skills/pipelines/lemo/compose-director.md:177` shows the cue `path` repo-relative while the tool emits an absolute resolved path (illustrative only).
 - Feature acceptance holds: full Nix suite 3442 passed / 17 skipped / 1 subtest (EXIT=0) at 6a02ad6; the fix-wave commit after it changes only docs + tests, and both `tests/lemo` and `tests/contracts` are green.
 - Ruling (workspace retention): keep `.superpowers/sdd/2026-11-27-lemo-free-sound-design/` instead of deleting it on finish, because `CHECKPOINT.md` (§2, §9) deliberately force-added every SDD workspace so it travels with the repo. Cost if wrong: extra process files in git; no product impact.
+- Ruling (re-review scoping): the Task 3 fix re-review used FIX_BASE `f5770bd` instead of the reviewed head `e5e0408`, because `e5e0408..f5770bd` contains only docs/checkpoint commits; this isolates the actual fix diff. Cost if wrong: a reviewer could miss a change in those docs commits (there were none; the final whole-branch review covered the full product diff anyway).
+- Final verification at `c918ccc`: fresh full Nix suite — 3444 passed, 17 skipped, 1 subtest, EXIT=0 (16m49s). Working tree clean; `master` is 7 commits ahead of `origin/master`.
 
