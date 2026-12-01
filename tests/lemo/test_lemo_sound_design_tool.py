@@ -15,13 +15,13 @@ def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-y", *args], check=True, capture_output=True)
 
 
-def make_video(path, *, audio=False):
+def make_video(path, *, audio=False, duration=2.0):
     inputs = [
         "-f", "lavfi", "-i",
-        "color=c=0x1e3a8a:size=320x180:rate=24:duration=2",
+        f"color=c=0x1e3a8a:size=320x180:rate=24:duration={duration}",
     ]
     if audio:
-        inputs += ["-f", "lavfi", "-i", "sine=frequency=440:duration=2"]
+        inputs += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}"]
     encode = [
         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
     ]
@@ -200,6 +200,39 @@ def test_long_cue_is_trimmed_to_master_duration(project):
     final = project / "renders/final.mp4"
     assert streams(final, "audio")
     assert float(probe(final)["format"]["duration"]) <= 2.05
+
+
+def test_final_is_capped_by_the_probed_master_not_the_authored_clip(project):
+    # The fixture master is slightly longer than the authored clip.json
+    # (2.03 s vs 2.0 s), still inside _verify_master's one-frame tolerance
+    # (1.5 / 24 = 0.0625 s). The final must be capped by the probed master, so
+    # reverting _op_apply to the authored clip duration fails this test.
+    make_video(project / "renders/visual-master.mp4", duration=2.03)
+    write_plan(project, cues=[{
+        "catalog_key": "whoosh-short", "start_seconds": 0.5,
+        "volume": 0.2, "rationale": "title lands",
+    }], status="selected", reason="one accent on the title")
+    result = run(project)
+    assert result.success, result.error
+
+    final = project / "renders/final.mp4"
+    master_duration = float(
+        probe(project / "renders/visual-master.mp4")["format"]["duration"]
+    )
+    assert master_duration > 2.02
+    final_duration = float(probe(final)["format"]["duration"])
+    assert final_duration > 2.005
+    assert final_duration <= 2.03 + 0.05
+
+
+def test_selected_result_exposes_probe_alias(project):
+    write_plan(project, cues=[{
+        "catalog_key": "whoosh-short", "start_seconds": 0.5,
+        "volume": 0.2, "rationale": "title lands",
+    }], status="selected", reason="one accent on the title")
+    result = run(project)
+    assert result.success, result.error
+    assert result.data["probe"] is result.data["final_probe"]
 
 
 def test_mix_request_disables_normalization_and_ducking(project, monkeypatch):

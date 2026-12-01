@@ -563,6 +563,7 @@ class LemoSoundDesign(BaseTool):
                 "mix_path": str(mix_path) if mix_path is not None else None,
                 "audio_expected": audio_expected,
                 "master_probe": master_probe,
+                "probe": final_probe,
                 "final_probe": final_probe,
             },
         )
